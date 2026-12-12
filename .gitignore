@@ -1,0 +1,9 @@
+.DS_Store
+**/xcuserdata/
+build/
+# Never in the repo: the API token, and the archive itself (it holds the household's own data)
+*.token
+token
+*.sqlite
+*.sqlite-*
+*.db

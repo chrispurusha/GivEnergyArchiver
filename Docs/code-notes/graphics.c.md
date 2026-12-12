@@ -1,0 +1,93 @@
+# graphics.c notes
+
+The window: a SynthLib/GLFW window drawn with Metal, laid out like Osmoser's (menu bar, title and status, a row of
+controls, then the content). It never touches the network or the archive: every frame draws from
+`worker_snapshot()`, a copy of the worker's state, so a slow request never stalls a redraw.
+
+## 1. GE_SCREENSHOT (2026-12-12)
+
+`GE_SCREENSHOT=<path>` writes the app's own frame to a PNG whenever that file is missing, as Osmoser's
+`OSMOSER_SCREENSHOT` does: a way to check the layout without a person at the screen. Point `HOME` at a folder with a
+made-up archive to see the coverage bar without real data.
+
+## 2. Fetch History
+
+The token comes from the Keychain (or `$GIVENERGY_TOKEN`); with none, `ask_token_dialog()` (`misc.mm` notes §1)
+asks for it. The token is handed to the worker, which saves a typed one in the Keychain only once the API has
+accepted it (`worker.c` notes §3). The local copy is cleared at once. The daily budget and page size are read from
+prefs here, on the main thread, and passed with the command: SynthLib's prefs are not meant to be shared between
+threads.
+
+## 3. The coverage chart
+
+One row per source - GivEnergy's data points, Octopus's import readings, MyEnergi's zappi minutes - on one
+timeline (`worker.c` notes §10). Octopus is fetched by month, so a month's state colours all its days. Each row
+has one sliver per day from the commission date to yesterday, coloured by the day's state in the archive: held,
+partly held (a run stopped part way through the day), fetched with no data, not fetched yet. Runs of one state
+are drawn as a single rectangle, so a few years cost a handful of draws. Year marks fall on 1 January.
+
+## 4. Buttons
+
+`draw_button()` fits its label to the button's height, which at a usable button size is far bigger than the
+window's text. The window draws `draw_button_face()` and centres its own label at the text size instead.
+
+## 5. Octopus and GivEnergy's limit
+
+The Octopus section's **Set Up...** (or Octopus > Set Up...) asks for the account number and key (`misc.mm` notes §2) and
+starts an Octopus-only run, which saves the key once Octopus has accepted it. The account number goes into URLs, so
+anything but capital letters, digits and dashes is refused. Once set up, Fetch History does GivEnergy and then
+Octopus. While GivEnergy's daily limit is in force, the controls row says until when (`fetch.c` notes §7).
+
+## 6. Tabs
+
+DATA (fetching, §7), SAVINGS and MONTHS (§9). The tabs are drawn as Osmoser's are: a button face per tab, the
+selected one in the section blue. `GE_TAB=savings` or `months` opens on that tab, for screenshots (§1).
+
+## 7. One section per source
+
+Fetch History sits alone at the top: it covers every source that is set up. Below it a section per source,
+GivEnergy and Octopus, each with a Set Up... button, its credential's state and requests today on the same line,
+and what is held under it. GivEnergy's Set Up... asks for the token and runs a GivEnergy-only fetch, which saves
+the token once GivEnergy accepts it, as Octopus's does for its key. The menus follow the same order
+(`appMenuBar.c` notes §1).
+
+## 8. Export and import
+
+Export Archive... writes a single-file copy of the archive through a save panel (dated name), Import Archive...
+merges one in (`archive.c` notes §4, §5), and Export CSV... writes the analysis to a chosen folder (`analysis.c`
+notes §7). Each switches to DATA, where the log says what happened. The panels are native, so the app reads and
+writes only where the owner points it.
+
+## 9. SAVINGS and MONTHS
+
+SAVINGS: the last twelve complete months as metered, then the savings over the months GivEnergy's detail covers
+(`analysis.c` notes §6). The headline says "a year" only when all twelve are modelled; until then it names how many
+months it covers, so one winter month is never passed off as a year. Under it a bar chart of the last 24 complete
+months: what was paid (as metered, every month) and, for modelled months, the two comparisons scaled to the whole
+month. Standing charges are left out of the chart, being the same in every case. MONTHS: the same months as a
+table, newest first.
+
+CAR (§10) follows them.
+
+SynthLib's glyph atlas is ASCII, so a pound sign would draw as "?": amounts are written "GBP". Adding Latin-1 to
+the atlas is a SynthLib change for every project.
+
+## 10. CAR
+
+The charging sessions (`analysis.c` notes §5): the last twelve months' totals, a bar per month of kWh charged (the
+current month so far), and the sessions newest first in two columns, as many as fit. A session not wholly priced
+says so instead of showing a cost.
+
+The CAR heading says where its figures come from: the zappi, the estimate, or both. Estimated sessions are dimmed
+and marked "est.".
+
+## 11. MyEnergi
+
+A third section like the others: Set Up... asks for the hub serial (digits only, as it is the login's user name)
+and the API key (`misc.mm` notes §2), and starts a MyEnergi-only fetch. Its line shows the zappi and the days of
+minute-by-minute history held.
+
+## 12. The older Octopus account
+
+Octopus > Set Up Older Account... takes a second account number and key (`octoFetch.c` notes §7) and fetches it
+alone; after that Fetch History reads both. The Octopus status line names it when it is set up.

@@ -1,0 +1,479 @@
+/*
+ * GivEnergyArchiver - an archive of a GivEnergy system's history, for analysis.
+ *
+ * Copyright (C) 2026 Chris Turner
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+// Notes: Docs/code-notes/worker.c.md - "// notes §k" refers there.
+
+#include <pthread.h>
+#include <stdio.h>
+#include <string.h>
+#include <time.h>
+
+#include "archive.h"
+#include "dates.h"
+#include "fetch.h"
+#include "geApi.h"
+#include "meFetch.h"
+#include "octoFetch.h"
+#include "report.h"
+#include "token.h"
+#include "worker.h"
+
+typedef enum {
+    eCommandNone,
+    eCommandRefresh,
+    eCommandFetch,
+    eCommandAnalyse,
+    eCommandExportCsv,
+    eCommandExportArchive,
+    eCommandImportArchive,
+    eCommandQuit
+} tCommand;
+
+static pthread_t       sThread;
+static pthread_mutex_t sLock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t  sWake = PTHREAD_COND_INITIALIZER;
+static tWorkerState    sState;          // under sLock
+static tCommand        sCommand;        // under sLock
+static tFetchRequest   sRequest;        // under sLock until taken
+static char            sArchivePath[1024];
+static char            sPath[1024];     // under sLock: the file or folder of an export or import
+static tAnalysis       sAnalysis;       // worker thread only
+static void            (*sWakeUi)(void);
+static double          sLastRefresh;
+
+static double now_s(void) {
+    struct timespec ts;
+
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec + (double)ts.tv_nsec / 1e9;
+}
+
+static void yesterday(char * out) {
+    time_t    then = time(NULL) - 24 * 3600;
+    struct tm local;
+
+    localtime_r(&then, &local);
+    strftime(out, 11, "%Y-%m-%d", &local);
+}
+
+// Worker thread only: reads the archive into the shared state.
+static void refresh_state(bool checkToken) {
+    static tWorkerState fresh;   // large: kept off the thread's stack
+    static tCredentials keys;
+    char                last[11];
+
+    memset(&fresh, 0, sizeof(fresh));
+
+    if (checkToken) {   // notes §4: one Keychain read for all of them
+        credentials_lookup(&keys);
+        fresh.haveToken        = (keys.givenergy != eTokenNone);
+        fresh.haveOctoKey      = (keys.octopus != eTokenNone);
+        fresh.haveOctoOlderKey = (keys.octopusOlder != eTokenNone);
+        fresh.haveMeKey        = (keys.myenergi != eTokenNone);
+        memset(&keys, 0, sizeof(keys));
+    }
+    fresh.requestsToday     = archive_requests_today(GE_SERVICE_GIVENERGY);
+    fresh.octoRequestsToday = archive_requests_today(GE_SERVICE_OCTOPUS);
+    fresh.geResumeAt        = (fetch_resume_at() > time(NULL)) ? (long)fetch_resume_at() : 0;
+
+    if (archive_get_meta("octopus_account", fresh.octoAccount, sizeof(fresh.octoAccount))) {
+        archive_summary(OCTO_KIND_IMPORT, NULL, &fresh.octoImport);
+        archive_summary(OCTO_KIND_EXPORT, NULL, &fresh.octoExport);
+        archive_summary(OCTO_KIND_RATES, NULL, &fresh.octoRates);
+    }
+    archive_get_meta(octo_account_meta(OCTO_OLDER), fresh.octoOlder, sizeof(fresh.octoOlder));
+
+    if (archive_get_meta("myenergi_hub", fresh.meHub, sizeof(fresh.meHub)) && fresh.meHub[0] != '\0') {
+        archive_get_meta("myenergi_zappi", fresh.meZappi, sizeof(fresh.meZappi));
+        archive_summary(ME_KIND_MINUTES, NULL, &fresh.meDays);
+        fresh.meRequestsToday = archive_requests_today(GE_SERVICE_MYENERGI);
+    }
+
+    if (archive_get_meta("inverter_serial", fresh.serial, sizeof(fresh.serial))) {
+        archive_get_meta("commission_date", fresh.commissioned, sizeof(fresh.commissioned));
+        archive_summary(GE_KIND_ENERGY_FLOWS, fresh.serial, &fresh.flows);
+        archive_summary(GE_KIND_DATA_POINTS, fresh.serial, &fresh.points);
+        snprintf(fresh.coverageFrom, sizeof(fresh.coverageFrom), "%s",
+                 (fresh.commissioned[0] != '\0') ? fresh.commissioned : fresh.points.oldest);
+    }
+    yesterday(last);
+
+    if (fresh.coverageFrom[0] == '\0') {   // notes §10: no inverter yet; start the timeline where the others do
+        char octo[DATE_LENGTH] = "";
+
+        if (fresh.octoImport.oldest[0] != '\0') {
+            snprintf(octo, sizeof(octo), "%.7s-01", fresh.octoImport.oldest);
+        }
+        snprintf(fresh.coverageFrom, sizeof(fresh.coverageFrom), "%s",
+                 (octo[0] != '\0' && (fresh.meDays.oldest[0] == '\0' || strcmp(octo, fresh.meDays.oldest) < 0))
+                 ? octo : fresh.meDays.oldest);
+    }
+
+    if (fresh.coverageFrom[0] != '\0') {
+        fresh.coverageDays = archive_day_states(GE_KIND_DATA_POINTS, (fresh.serial[0] != '\0') ? fresh.serial : "-",
+                                                fresh.coverageFrom, last, fresh.coverage[eSourceGivEnergy],
+                                                WORKER_MAX_DAYS);
+        archive_day_states(OCTO_KIND_IMPORT, NULL, fresh.coverageFrom, last, fresh.coverage[eSourceOctopus],
+                           WORKER_MAX_DAYS);
+        archive_day_states(ME_KIND_MINUTES, NULL, fresh.coverageFrom, last, fresh.coverage[eSourceMyEnergi],
+                           WORKER_MAX_DAYS);
+    }
+    pthread_mutex_lock(&sLock);
+    fresh.busy      = sState.busy;
+    fresh.haveToken = checkToken ? fresh.haveToken : sState.haveToken;
+
+    if (!checkToken) {
+        fresh.haveOctoKey      = sState.haveOctoKey;
+        fresh.haveOctoOlderKey = sState.haveOctoOlderKey;
+        fresh.haveMeKey        = sState.haveMeKey;
+    }
+    fresh.analysing = sState.analysing;
+    fresh.analysis  = sAnalysis;
+    fresh.logCount  = sState.logCount;
+    memcpy(fresh.log, sState.log, sizeof(fresh.log));
+    sState          = fresh;
+    pthread_mutex_unlock(&sLock);
+    sLastRefresh    = now_s();
+
+    if (sWakeUi != NULL) {
+        sWakeUi();
+    }
+}
+
+void worker_log(const char * line) {
+    pthread_mutex_lock(&sLock);
+
+    if (sState.logCount == WORKER_LOG_LINES) {
+        memmove(sState.log[0], sState.log[1], sizeof(sState.log[0]) * (WORKER_LOG_LINES - 1));
+        sState.logCount--;
+    }
+    snprintf(sState.log[sState.logCount++], WORKER_LOG_WIDTH, "%s", line);
+    pthread_mutex_unlock(&sLock);
+
+    if (sWakeUi != NULL) {
+        sWakeUi();
+    }
+}
+
+// The report sink while fetching: the log, and now and then the coverage (notes §2).
+static void on_report(const char * line) {
+    worker_log(line);
+
+    if (now_s() - sLastRefresh > 1.0) {
+        refresh_state(false);
+    }
+}
+
+static void set_busy(bool busy) {
+    pthread_mutex_lock(&sLock);
+    sState.busy = busy;
+    pthread_mutex_unlock(&sLock);
+}
+
+static void run_givenergy(tFetchRequest * request) {
+    char          serial[64];
+    tFetchOptions options = {0};
+    bool          ok      = true;
+
+    options.pageSize = request->pageSize;
+
+    if (!ge_api_init(request->token)) {
+        report("Could not start the network layer");
+        return;
+    }
+
+    if (!archive_get_meta("inverter_serial", serial, sizeof(serial))) {
+        ok = fetch_discover(&options);
+    }
+
+    if (request->tokenTyped && ge_api_token_accepted()) {   // notes §3
+        token_save(request->token);
+    } else if (request->tokenTyped) {
+        report("The GivEnergy token was not accepted, so it has not been saved");
+    }
+    memset(request->token, 0, sizeof(request->token));
+
+    if (ok) {
+        fetch_history(&options);
+    }
+    report("GivEnergy: %ld request%s made", ge_api_request_count(), (ge_api_request_count() == 1) ? "" : "s");
+    ge_api_shutdown();
+}
+
+// notes §9: a typed key is saved the moment its service first accepts it, not when the run ends
+static tFetchRequest * sTyped;
+static int             sTypedSlot;
+
+static void save_octopus_key(void) {
+    if (sTyped == NULL) {
+        return;
+    }
+
+    if (sTypedSlot == OCTO_CURRENT && sTyped->octoKeyTyped) {
+        octopus_key_save(OCTO_CURRENT, sTyped->octoKey);
+    } else if (sTypedSlot == OCTO_OLDER && sTyped->octoOlderKeyTyped) {
+        octopus_key_save(OCTO_OLDER, sTyped->octoOlderKey);
+    }
+    refresh_state(true);
+}
+
+static void save_myenergi_key(void) {
+    if (sTyped != NULL && sTyped->meKeyTyped) {
+        myenergi_key_save(sTyped->meKey);
+        refresh_state(true);
+    }
+}
+
+static void run_octopus(tFetchRequest * request, int slot) {
+    char * key   = (slot == OCTO_OLDER) ? request->octoOlderKey : request->octoKey;
+    bool   typed = (slot == OCTO_OLDER) ? request->octoOlderKeyTyped : request->octoKeyTyped;
+
+    if (!octo_init(key)) {
+        report("Could not start the network layer");
+        return;
+    }
+
+    if (slot == OCTO_OLDER) {
+        report("Octopus: the older account");
+    }
+    sTyped     = request;
+    sTypedSlot = slot;
+    octo_on_accepted(save_octopus_key);
+    octo_fetch(slot);
+    sTyped     = NULL;
+
+    if (typed && !octo_key_accepted()) {
+        report("The Octopus key was not accepted, so it has not been saved");
+    }
+    memset(key, 0, 256);
+    report("Octopus: %ld request%s made", octo_request_count(), (octo_request_count() == 1) ? "" : "s");
+    octo_shutdown();
+}
+
+static void run_myenergi(tFetchRequest * request) {
+    char hub[24];
+
+    if (!archive_get_meta("myenergi_hub", hub, sizeof(hub)) || hub[0] == '\0' || !me_init(hub, request->meKey)) {
+        return;
+    }
+    sTyped = request;
+    me_on_accepted(save_myenergi_key);
+    me_fetch();
+    sTyped = NULL;
+
+    if (request->meKeyTyped && !me_key_accepted()) {
+        report("The MyEnergi key was not accepted, so it has not been saved");
+    }
+    memset(request->meKey, 0, sizeof(request->meKey));
+    me_shutdown();
+}
+
+static void run_fetch(void) {
+    static tFetchRequest request;
+
+    pthread_mutex_lock(&sLock);
+    request = sRequest;
+    memset(&sRequest, 0, sizeof(sRequest));
+    pthread_mutex_unlock(&sLock);
+
+    if (request.octoAccount[0] != '\0') {
+        archive_set_meta(octo_account_meta(OCTO_CURRENT), request.octoAccount);
+    }
+
+    if (request.octoOlderAccount[0] != '\0') {
+        archive_set_meta(octo_account_meta(OCTO_OLDER), request.octoOlderAccount);
+    }
+
+    if (request.meHub[0] != '\0') {
+        archive_set_meta("myenergi_hub", request.meHub);
+        archive_set_meta("myenergi_server", "");   // a new hub: ask the director again
+    }
+
+    if (request.token[0] != '\0') {
+        run_givenergy(&request);
+    }
+
+    if (request.octoKey[0] != '\0' && !fetch_stop_requested()) {
+        run_octopus(&request, OCTO_CURRENT);
+    }
+
+    if (request.octoOlderKey[0] != '\0' && !fetch_stop_requested()) {
+        run_octopus(&request, OCTO_OLDER);
+    }
+
+    if (request.meKey[0] != '\0' && !fetch_stop_requested()) {
+        run_myenergi(&request);
+    }
+    memset(&request, 0, sizeof(request));
+}
+
+static void analyse(void) {   // notes §6
+    pthread_mutex_lock(&sLock);
+    sState.analysing = true;
+    pthread_mutex_unlock(&sLock);
+
+    if (sWakeUi != NULL) {
+        sWakeUi();
+    }
+    analysis_build(&sAnalysis);
+    pthread_mutex_lock(&sLock);
+    sState.analysing = false;
+    pthread_mutex_unlock(&sLock);
+    refresh_state(false);
+}
+
+static void * worker_main(void * unused) {
+    (void)unused;
+
+    if (!archive_open(sArchivePath)) {
+        return NULL;
+    }
+    report_set_sink(on_report);
+    report("Archive: %s", sArchivePath);
+    refresh_state(true);
+    analyse();
+
+    for ( ; ;) {
+        tCommand command;
+        char     path[1024];
+
+        pthread_mutex_lock(&sLock);
+
+        while (sCommand == eCommandNone) {
+            pthread_cond_wait(&sWake, &sLock);
+        }
+        command  = sCommand;
+        sCommand = eCommandNone;
+        pthread_mutex_unlock(&sLock);
+
+        if (command == eCommandQuit) {
+            break;
+        }
+        pthread_mutex_lock(&sLock);
+        snprintf(path, sizeof(path), "%s", sPath);
+        pthread_mutex_unlock(&sLock);
+
+        if (command == eCommandFetch) {
+            set_busy(true);
+            fetch_clear_stop();
+            run_fetch();
+            set_busy(false);
+            analyse();
+        } else if (command == eCommandAnalyse) {
+            analyse();
+        } else if (command == eCommandExportCsv) {
+            char written[1024];
+
+            if (analysis_export_csv(path, written, sizeof(written))) {
+                report("Exported half-hours.csv and months.csv to %s", written);
+            }
+        } else if (command == eCommandExportArchive) {
+            report(archive_export(path) ? "Archive exported to %s" : "Could not export the archive to %s", path);
+        } else if (command == eCommandImportArchive) {
+            int days;
+
+            if (archive_merge(path, &days)) {
+                report("Imported %s: %d day%s or month%s taken from it", path, days, (days == 1) ? "" : "s",
+                       (days == 1) ? "" : "s");
+                analyse();
+            }
+        }
+        refresh_state(true);
+    }
+
+    archive_close();
+    return NULL;
+}
+
+static void post(tCommand command) {
+    pthread_mutex_lock(&sLock);
+
+    if (sCommand != eCommandQuit) {
+        sCommand = command;
+    }
+    pthread_cond_signal(&sWake);
+    pthread_mutex_unlock(&sLock);
+}
+
+bool worker_start(const char * archivePath, void (*wake)(void)) {
+    snprintf(sArchivePath, sizeof(sArchivePath), "%s", archivePath);
+    sWakeUi = wake;
+    return pthread_create(&sThread, NULL, worker_main, NULL) == 0;
+}
+
+void worker_quit(void) {
+    fetch_request_stop();
+    post(eCommandQuit);
+    pthread_join(sThread, NULL);
+}
+
+void worker_snapshot(tWorkerState * out) {
+    pthread_mutex_lock(&sLock);
+    *out = sState;
+    pthread_mutex_unlock(&sLock);
+}
+
+void worker_fetch(const tFetchRequest * request) {
+    pthread_mutex_lock(&sLock);
+
+    if (sState.busy || sCommand == eCommandFetch) {
+        pthread_mutex_unlock(&sLock);
+        return;
+    }
+    sRequest    = *request;
+    sState.busy = true;   // at once, so the button changes before the thread wakes
+    pthread_mutex_unlock(&sLock);
+    post(eCommandFetch);
+}
+
+void worker_stop(void) {
+    fetch_request_stop();
+}
+
+void worker_refresh(void) {
+    post(eCommandRefresh);
+}
+
+void worker_analyse(void) {
+    post(eCommandAnalyse);
+}
+
+static void post_path(tCommand command, const char * path) {
+    pthread_mutex_lock(&sLock);
+
+    if (sState.busy) {
+        pthread_mutex_unlock(&sLock);
+        worker_log("Wait for the fetch to finish first.");
+        return;
+    }
+    snprintf(sPath, sizeof(sPath), "%s", path);
+    pthread_mutex_unlock(&sLock);
+    post(command);
+}
+
+void worker_export_csv(const char * folder) {
+    post_path(eCommandExportCsv, folder);
+}
+
+void worker_export_archive(const char * path) {
+    post_path(eCommandExportArchive, path);
+}
+
+void worker_import_archive(const char * path) {
+    post_path(eCommandImportArchive, path);
+}

@@ -57,6 +57,7 @@ ACTION(action_forget_octopus, app_forget_octopus())
 ACTION(action_octopus_page, open_url("https://octopus.energy/dashboard/new/accounts/personal-details/api-access"))
 ACTION(action_setup_octo_older, app_setup_octopus_older())
 ACTION(action_forget_octo_older, app_forget_octopus_older())
+ACTION(action_toggle_ids, app_toggle_identifiers())
 ACTION(action_setup_myenergi, app_setup_myenergi())
 ACTION(action_forget_myenergi, app_forget_myenergi())
 ACTION(action_myenergi_page, open_url("https://myaccount.myenergi.com"))
@@ -122,6 +123,16 @@ static void open_myenergi_menu(tCoord anchor) {
     open_context_menu(anchor, items, 0, 0.0);
 }
 
+static void open_view_menu(tCoord anchor) {
+    static tMenuItem items[] = {
+        MENU_ITEM("Hide Identifiers", action_toggle_ids),
+        MENU_END,
+    };
+
+    items[0].label = app_identifiers_hidden() ? "Show Identifiers" : "Hide Identifiers (for screenshots)";
+    open_context_menu(anchor, items, 0, 0.0);
+}
+
 static void open_help_menu(tCoord anchor) {
     static tMenuItem items[] = {
         MENU_ITEM("About GivEnergyArchiver...", action_about),
@@ -137,6 +148,7 @@ tMenuBarItem gAppMenuBar[] = {
     {"GivEnergy", open_givenergy_menu},
     {"Octopus",   open_octopus_menu  },
     {"MyEnergi",  open_myenergi_menu },
+    {"View",      open_view_menu     },
     {"Help",      open_help_menu     },
     {NULL,        NULL               },
 };

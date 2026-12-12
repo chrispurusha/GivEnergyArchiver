@@ -40,3 +40,11 @@ Thirty days in a row with no records end the walk: taken as the start of the his
 
 When busy, myenergi may answer 200 with a status object rather than records. An answer without the `"U<serial>"`
 key ends the run without marking the day, so it is asked for again next time.
+
+## 7. Where the history starts, when myenergi will not say
+
+Before its history starts myenergi does not answer with an empty day but with a 200 that has no records key, the
+same as when it is busy (§6). So the walk would stop at the same day every run. The day and how many runs in a row
+it has been refused are kept in meta (`myenergi_stall`); refused on three runs, it is taken as the day before the
+history (`myenergi_floor`) and later walks stop there. Seen 2026-12-12: the owner's zappi history starts
+2023-08-23. Today's records are never there, so the walk starts at yesterday (UTC).

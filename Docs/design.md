@@ -235,3 +235,58 @@ but cannot separate it. Code in `src/meFetch.c`, notes in `code-notes/meFetch.c.
 
 Earlier years the zappi does not reach stay estimated; the household's notes on how use changed (kept out of the
 repository) can guide any further estimate.
+
+## 10. What the organiser wants: the household case study (planned 2026-12-12)
+
+The organiser's brief, in outline (the household's own figures stay out of the repository; the install cost,
+house details and car mileage are settings the owner types in, kept in the prefs, never in the code or docs):
+
+- **Energy use and cost over a year**, and **how much of it the solar covered** (self-sufficiency: home use met
+  by solar directly or through the battery, over all home use).
+- **A baseline**: a year's gas and electricity in kWh and pounds, with and without standing charges, on a plain
+  standard tariff, with no panels and no battery.
+- **Each measure alone and combined**: solar only, solar + battery, the EV (against a petrol car's fuel for the
+  same miles), an air source heat pump (not fitted: modelled), and shares in a community solar farm as an
+  alternative to panels on the house.
+- **Payback**: the installation cost against the yearly saving.
+- **Emissions**: kg CO2 for each scenario.
+- **Back-up power**: not configured on this system; a line saying so, nothing to model.
+- **Graphs** for each scenario, in kWh and in pounds.
+
+### 10.1 What is in hand and what is needed
+
+| Item | Source | State |
+|---|---|---|
+| Electricity in/out, half-hourly | Octopus readings; GivEnergy | Have (Octopus from Dec 2024; older account may fill 2022-24, §7.5) |
+| Solar, home, battery | GivEnergy data points | Have, as far as the fetch has reached |
+| Car charging, grid and solar | zappi, from 2023-08-23 (§9) | Have |
+| Tariffs, electricity | Octopus | Have, from April 2022 |
+| **Gas use and tariffs** | Octopus: the account has a gas meter point with agreements from April 2022 | **To fetch** - same REST pattern as electricity (`/gas-meter-points/{mprn}/meters/{serial}/consumption/`, `/products/{p}/gas-tariffs/{t}/standard-unit-rates/` and standing charges). SMETS2 meters report m3: convert with the volume correction (1.02264) and the calorific value (about 39.5 MJ/m3) to kWh |
+| **Carbon intensity** | National Grid ESO Carbon Intensity API (`api.carbonintensity.org.uk`, regional half-hourly, from 2018, no key) | **To fetch** - a fourth source; archive by month like Octopus. Gas at a fixed factor (about 0.18 kg/kWh) |
+| Plain standard tariff for the baseline | Octopus's standard variable product rates (public, no key), or the price cap by quarter | To choose; the price cap is the fairer "no special tariff" baseline |
+| Install cost, petrol price and mpg, heat pump COP | Owner's settings | To add (a Settings dialog) |
+
+### 10.2 Scenarios, from the half hours
+
+All built on the half-hour table (`an_hh`), one year (the last 12 complete months), each giving kWh in, kWh out
+and pounds:
+
+1. **Baseline**: home use (electricity, less the car) + gas, all bought at the plain tariff, standing charges
+   shown apart. No car charging (the petrol car's fuel is shown alongside instead).
+2. **Solar only**: as now ("no battery"): home use less solar at the time, surplus exported.
+3. **Solar + battery**: what was actually paid (the meter).
+4. **EV**: the car's kWh (zappi) at the half hour's rate, against fuel for the same miles (miles from kWh at an
+   assumed miles/kWh, or the owner's own mileage).
+5. **Heat pump (modelled)**: gas kWh x boiler efficiency (about 0.9) / COP (about 3), added to electricity at the
+   half hour's rate (gas use spread over the day by the gas meter's own half hours), gas standing charge dropped.
+6. **Solar farm shares**: the owner's share of a farm's output credited at the export or a bill-credit rate, no
+   change to the house's use. Needs the scheme's terms (owner).
+7. **Combined**: the measures stacked in the order fitted.
+
+Emissions per scenario: each half hour's grid import x that half hour's regional intensity, gas x its factor,
+petrol x 2.3 kg/litre; export credited at the intensity it displaced.
+
+### 10.3 Screens
+
+A SCENARIOS tab: one bar per scenario (pounds), a second chart in kWh, a third in kg CO2, with payback in years
+and self-sufficiency as figures above. The CSV export gains a scenarios table, for the organiser's own charts.

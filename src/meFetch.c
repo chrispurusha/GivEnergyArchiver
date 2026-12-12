@@ -36,11 +36,13 @@
 #define ME_GAP_US        (2000000)       // notes §4: between requests
 #define ME_EMPTY_DAYS    (30)            // notes §5
 #define ME_MAX_HOP       (3)             // server changes in one run
+#define ME_STALL_RUNS    (3)             // notes §7
 
 typedef enum {
     eMeOk,
     eMeStop,
-    eMeFailed
+    eMeFailed,
+    eMeHistoryStart
 } tMeResult;
 
 static tHttpClient sClient;
@@ -234,8 +236,24 @@ static tMeResult fetch_day(const char * zappi, const char * date, bool latest, b
     snprintf(key, sizeof(key), "\"U%s\"", zappi);
 
     if (strstr(response.body, key) == NULL) {   // notes §6: a 200 that is not history
-        report("MyEnergi gave no history for %s (busy?); carrying on next time.", date);
+        char stall[40];
+        char was[40] = "";
+        int  times   = 1;
+
+        if (archive_get_meta("myenergi_stall", was, sizeof(was)) && strncmp(was, date, 10) == 0 && was[10] == ' ') {
+            times = atoi(was + 11) + 1;
+        }
+        snprintf(stall, sizeof(stall), "%s %d", date, times);
+        archive_set_meta("myenergi_stall", stall);
         http_response_free(&response);
+
+        if (times >= ME_STALL_RUNS) {   // notes §7: the same day refused run after run is before the history
+            archive_set_meta("myenergi_floor", date);
+            report("MyEnergi has nothing for %s, %d runs running: taking the history to start the day after.", date,
+                   times);
+            return eMeHistoryStart;
+        }
+        report("MyEnergi gave no history for %s (busy, or before its history?); carrying on next time.", date);
         return eMeStop;
     }
     *empty = (records_in(response.body, zappi) == 0);
@@ -250,20 +268,29 @@ bool me_fetch(void) {
     char      zappi[24];
     char      date[DATE_LENGTH];
     char      latest[DATE_LENGTH];
-    int       emptyRun = 0;
-    bool      seen     = false;
-    tMeResult result   = discover(zappi, sizeof(zappi));
+    int       emptyRun           = 0;
+    bool      seen               = false;
+    char      floor[DATE_LENGTH] = "";
+    tMeResult result             = discover(zappi, sizeof(zappi));
 
     if (result != eMeOk) {
         return result != eMeFailed;
     }
-    utc_date(time(NULL) - 24 * 3600, latest);   // yesterday, UTC: fetched again next run (notes §4)
+    archive_get_meta("myenergi_floor", floor, sizeof(floor));
+    utc_date(time(NULL) - 24 * 3600, latest);   // yesterday, UTC: today's records are never there (notes §4)
     snprintf(date, sizeof(date), "%s", latest);
 
     for ( ; ;) {
         bool empty;
 
+        if (floor[0] != '\0' && strcmp(date, floor) <= 0) {   // notes §7
+            break;
+        }
         result   = fetch_day(zappi, date, strcmp(date, latest) == 0, &empty);
+
+        if (result == eMeHistoryStart) {
+            break;
+        }
 
         if (result == eMeStop) {
             return true;

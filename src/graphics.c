@@ -106,9 +106,55 @@ static tTab         gTab;
 static tRectangle   gTabRects[eTabCount];
 static char         gArchivePath[1024];
 
+// notes §13: for screenshots, the system's identifiers drawn as Xs
+static bool         sHideIds;
+
+static void mask_word(char * s, const char * word) {
+    size_t length = strlen(word);
+    char * at;
+
+    if (length < 3 || strspn(word, "X") == length) {
+        return;
+    }
+
+    while ((at = strstr(s, word)) != NULL) {
+        memset(at, 'X', length);
+    }
+}
+
+static const char * masked(const char * s) {
+    static char  buffer[1024];
+    const char * home = getenv("HOME");
+
+    if (!sHideIds) {
+        return s;
+    }
+    snprintf(buffer, sizeof(buffer), "%s", s);
+    mask_word(buffer, gView.serial);
+    mask_word(buffer, gView.octoAccount);
+    mask_word(buffer, gView.octoOlder);
+    mask_word(buffer, gView.meHub);
+    mask_word(buffer, gView.meZappi);
+
+    if (home != NULL) {
+        mask_word(buffer, home);
+    }
+    return buffer;
+}
+
 static void text(double x, double y, double h, tRgb colour, const char * s) {
     set_rgb_colour(colour);
-    render_text(mainArea, (tRectangle){{x, y}, {0.0, h}}, s);
+    render_text(mainArea, (tRectangle){{x, y}, {0.0, h}}, masked(s));
+}
+
+bool app_identifiers_hidden(void) {
+    return sHideIds;
+}
+
+void app_toggle_identifiers(void) {
+    sHideIds = !sHideIds;
+    prefs_set_int(PREF_HIDE_IDS, sHideIds ? 1 : 0);
+    synthlib_request_redraw();
 }
 
 // notes §4: a button face with the label at the window's text size
@@ -1245,6 +1291,7 @@ void init_graphics(void) {
     char title[128];
 
     support_path(gArchivePath, sizeof(gArchivePath), GE_ARCHIVE_FILE);
+    sHideIds = (prefs_get_int(PREF_HIDE_IDS, 0) != 0);
     snprintf(title, sizeof(title), "%s - Build %s %s", WINDOW_TITLE, __DATE__, __TIME__);
     synthlib_popups_set_menu_bar(gAppMenuBar, app_menu_bar_rect);
 

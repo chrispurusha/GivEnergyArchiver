@@ -91,3 +91,10 @@ minute-by-minute history held.
 
 Octopus > Set Up Older Account... takes a second account number and key (`octoFetch.c` notes §7) and fetches it
 alone; after that Fetch History reads both. The Octopus status line names it when it is set up.
+
+## 13. Hiding identifiers
+
+View > Hide Identifiers (remembered in the prefs as `hideIdentifiers`) replaces, in every string the window draws,
+the inverter serial, both Octopus account numbers, the hub and zappi serials, and the home folder (in the log's
+archive path) with Xs of the same length. Done in `text()`, the one place the window draws text, so a new line
+cannot forget it. Meant for screenshots; the archive and the exports are unchanged.

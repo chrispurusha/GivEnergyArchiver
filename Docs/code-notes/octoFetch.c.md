@@ -34,6 +34,11 @@ Readings are walked from this month back to the meter point's first agreement. A
 serial with its own months, so an old meter shows empty recent months before its data; three empty months in a row
 end a walk only after data has been seen.
 
+Since 2026-12-12 the run of empty months stops the walk only when the meter's start is unknown. When the account's
+agreements give the date supply began, every month back to it is asked once: an owner's meter reported nothing for
+three months in late 2024, with readings on either side possible, and the old rule never asked the 2022-2024 months.
+Months found empty are recorded as empty and not asked again.
+
 ## 6. Day and night rates
 
 Intelligent Octopus Go's later tariffs publish no standard unit rates at all (the list is empty) but a day rate and
@@ -41,14 +46,12 @@ a night rate, with no times; the times are the product's off-peak window (`analy
 single-register tariff, day and night rates are fetched for each month whose standard list came back empty, and
 only then.
 
-## 7. An older account
+## 7. An older account (removed 2026-12-12)
 
-An Octopus API key belongs to one login and reads only its accounts, and an account gives readings only for its own
-time on supply. After a change of account the earlier readings need the earlier account and its key, so there is a
-second slot (`OCTO_OLDER`): account number in meta `octopus_account_older`, key in the Keychain as
-`octopus-api-key-older`. Its months are keyed `<account>:<mpan>/<serial>`, so that months the current account found
-empty are still asked of it; a month the current account already holds complete is skipped. The analysis takes one
-reading a half hour whichever account gave it (`an_oct` groups by slot), so an overlap is not counted twice.
+A second account number and key for readings from before a change of account. The owner's account turned out to
+have been the same one throughout (the missing years were never on a half-hourly feed: §10), so the slot did
+nothing and was taken out, with its menu items, dialog and Keychain field. A Keychain item that still has an
+`octopus-older` line loses it at the next save.
 
 ## 8. Gas (2026-12-12)
 
@@ -66,3 +69,45 @@ charges, electricity and gas, for the household's region (the letter at the end 
 meta `octopus_region`) are public, and each list's whole history since November 2022 fits one page. So all four are
 fetched afresh on every run (four requests, no key) into `octopus-baseline`, keyed `E/standard-unit-rates`,
 `E/standing-charges`, `G/...`.
+
+## 10. Register readings from the GraphQL API (2026-12-12)
+
+The REST API gives half hours only from when the meter's half-hourly feed began (December 2024 for the owner's
+meters, though the account and its meters go back to April 2022). Octopus's GraphQL API, the one its own app uses,
+also has each meter's register readings: the running total, mostly once a month, back to the start of supply.
+
+Each fetch, after the half-hourly walk: `obtainKrakenToken` with the API key in the POST body (never a header or
+URL), then one query with the token as the `Authorization` header (Basic is held back for that request) for every
+meter point's meters, inactive ones too, with their `consumptionUnits` and newest 100 readings. The answer is
+stored whole as kind `octopus-readings`, key `-`, and replaced each time: two requests a fetch. A meter with more
+than 100 readings (about 2030 at monthly readings) is reported; paging them is for then.
+
+## 11. Readings into calendar months (2026-12-12)
+
+`octo_register_history()` turns the stored answer into kWh by calendar month for import, export and gas, used by
+the analysis (notes §13 there) and the DATA bar (`worker.c` notes §14):
+
+- Only the meter's own readings (`source` SMART_METER), none quarantined. Customer, estimated and data-collector
+  readings were where the owner's odd values were.
+- Sorted, one a day (the later), and never going down: a reading below the last one kept is dropped.
+- A reading is dropped when the rate to it is more than 2.5 times the fastest rate between any other two readings
+  at least five days apart: a reading that would mean several times the meter's busiest month is a fault.
+- Each interval's kWh is spread evenly over its days and summed by month; `days` says how many days of the month
+  lie between two readings. Gas counted in m3 (`consumptionUnits` "m³") is converted as `analysis.c` does.
+
+Against the half hours where both exist the months agree within a few per cent; the difference is the readings
+falling part way through a month, not on the 1st.
+
+## 12. The bills' kWh (2026-12-12)
+
+The meter readings can have gaps of months (the owner's import meter sent none for most of 2024) while Octopus
+still billed every month, on readings that never reached the API. Each energy charge on the account
+(`transactions`, type `ENERGY_CHARGES`) carries the kWh billed for its period, so each fetch, with the same token
+as the readings, stores every page of charges (100 a page, at most 20) as kind `octopus-bills`, replacing the last
+set.
+
+`octo_bill_history()` reads them like the readings (§11): "Electricity" charges are import or export by
+`isExport`, "Gas" is gas (kWh already, converted if ever in m3); other charges, such as public charging, and
+reversed charges are skipped. Each charge's kWh is spread evenly over its days, both ends included. Where two
+charges cover the same day, the later posted one wins, so a re-bill replaces what it corrects. Where both exist the
+billed months agree with the readings.

@@ -26,6 +26,8 @@
 
 #include "analysis.h"
 #include "archive.h"
+#include "fuelFetch.h"
+#include "octoFetch.h"
 #include "report.h"
 
 #define CAR_MIN_KWH          "0.05"  // notes §8: a measured half hour below this is not charging
@@ -309,6 +311,13 @@ static const char * kMonths   =
     " sum(carSolar), count(DISTINCT CASE WHEN zcover THEN date(slot, 'localtime') END)"
     " FROM an_hh h GROUP BY m ORDER BY m";
 
+// notes §12: GivEnergy's grid import against the meter's, where both have the half hour
+static const char * kCheck    =
+    "WITH d AS (SELECT date(o.slot, 'localtime') AS day, count(*) AS n, sum(o.imp) AS mi, sum(g.gi) AS gi"
+    "  FROM an_oct o JOIN an_ge g ON g.slot = o.slot WHERE o.imp IS NOT NULL AND g.gi IS NOT NULL GROUP BY day)"
+    " SELECT substr(day, 1, 7), sum(n), sum(mi), sum(gi),"
+    "  max(CASE WHEN n = 48 AND mi >= 1.0 THEN abs(gi - mi) / mi END) FROM d GROUP BY 1";
+
 // notes §5: consecutive charging half hours make a session
 static const char * kSessions =
     "WITH c AS (SELECT slot, car, carGrid * ri AS cost, ri, carSolar, zcover,"
@@ -441,6 +450,84 @@ static bool build_case(sqlite3 * db, tAnalysis * out) {
     return true;
 }
 
+static int days_in(const char * month) {
+    static const int kDays[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    int              y       = atoi(month);
+    int              m       = atoi(month + 5);
+
+    if (m < 1 || m > 12) {
+        return 30;
+    }
+    return (m == 2 && ((y % 4 == 0 && y % 100 != 0) || y % 400 == 0)) ? 29 : kDays[m - 1];
+}
+
+// notes §13: the meters' monthly readings join the months, adding any month the half hours do not reach
+// notes §15: each month's mean UK petrol price, for the EV's comparison
+static void add_petrol(tAnalysis * out) {
+    static char   months[ANALYSIS_MAX_MONTHS * 4][8];
+    static double pence[ANALYSIS_MAX_MONTHS * 4];
+    int           count = fuel_months(months, pence, ANALYSIS_MAX_MONTHS * 4);
+
+    for (int i = 0; i < out->count; i++) {
+        for (int f = 0; f < count; f++) {
+            if (strcmp(months[f], out->months[i].month) == 0) {
+                out->months[i].petrolPence = pence[f];
+                break;
+            }
+        }
+    }
+}
+
+static void merge_registers(tAnalysis * out) {
+    static tRegisterHistory history;
+
+    for (int i = 0; i < out->count; i++) {
+        for (int c = 0; c < out->caseCount; c++) {
+            if (strcmp(out->caseMonths[c].month, out->months[i].month) == 0) {
+                out->months[i].gasSlots = out->caseMonths[c].gasSlots;
+                out->months[i].gasKwh   = out->caseMonths[c].gasKwh;
+                break;
+            }
+        }
+    }
+
+    for (int source = 0; source < 2; source++) {   // the readings, then the bills (notes §14)
+        if (!((source == 0) ? octo_register_history(&history) : octo_bill_history(&history))) {
+            continue;
+        }
+
+        for (int r = 0; r < history.count; r++) {
+            const tRegisterMonth * reg = &history.months[r];
+            int                    i   = 0;
+
+            while (i < out->count && strcmp(out->months[i].month, reg->month) < 0) {
+                i++;
+            }
+
+            if (i >= out->count || strcmp(out->months[i].month, reg->month) != 0) {
+                if (out->count >= ANALYSIS_MAX_MONTHS) {
+                    continue;
+                }
+                memmove(&out->months[i + 1], &out->months[i], (size_t)(out->count - i) * sizeof(out->months[0]));
+                memset(&out->months[i], 0, sizeof(out->months[0]));
+                snprintf(out->months[i].month, sizeof(out->months[i].month), "%s", reg->month);
+                out->months[i].daysInMonth = days_in(reg->month);
+                out->count++;
+            }
+
+            for (int k = 0; k < 3; k++) {
+                if (source == 0) {
+                    out->months[i].regKwh[k]  = reg->kwh[k];
+                    out->months[i].regDays[k] = reg->days[k];
+                } else {
+                    out->months[i].billKwh[k]  = reg->kwh[k];
+                    out->months[i].billDays[k] = reg->days[k];
+                }
+            }
+        }
+    }
+}
+
 bool analysis_build(tAnalysis * out) {
     sqlite3 *      db = archive_db();
     sqlite3_stmt * statement;
@@ -486,6 +573,23 @@ bool analysis_build(tAnalysis * out) {
     }
     sqlite3_finalize(statement);
 
+    if (sqlite3_prepare_v2(db, kCheck, -1, &statement, NULL) == SQLITE_OK) {
+        while (sqlite3_step(statement) == SQLITE_ROW) {
+            const char * month = (const char *)sqlite3_column_text(statement, 0);
+
+            for (int i = 0; month != NULL && i < out->count; i++) {
+                if (strcmp(out->months[i].month, month) == 0) {
+                    out->months[i].checkSlots    = sqlite3_column_int(statement, 1);
+                    out->months[i].checkMeterKwh = sqlite3_column_double(statement, 2);
+                    out->months[i].checkGeKwh    = sqlite3_column_double(statement, 3);
+                    out->months[i].checkWorstDay = sqlite3_column_double(statement, 4);
+                    break;
+                }
+            }
+        }
+    }
+    sqlite3_finalize(statement);
+
     if (sqlite3_prepare_v2(db, kSessions, -1, &statement, NULL) != SQLITE_OK) {
         report("Analysis failed: %s", sqlite3_errmsg(db));
         return false;
@@ -506,7 +610,13 @@ bool analysis_build(tAnalysis * out) {
         s->measured    = sqlite3_column_int(statement, 7) != 0;
     }
     sqlite3_finalize(statement);
-    return build_case(db, out);
+
+    if (!build_case(db, out)) {
+        return false;
+    }
+    merge_registers(out);
+    add_petrol(out);
+    return true;
 }
 
 // notes §6
@@ -618,16 +728,24 @@ bool analysis_export_csv(const char * folder, char * written, int writtenSize) {
         }
         fprintf(file, "month,days metered,days in month,modelled half hours,import kWh,export kWh,energy cost GBP,"
                 "standing charges GBP,home kWh,solar kWh,car kWh (estimate),car cost GBP,paid GBP,"
-                "no battery GBP,no system GBP,battery saving GBP,system saving GBP\n");
+                "no battery GBP,no system GBP,battery saving GBP,system saving GBP,"
+                "GivEnergy vs meter half hours,meter import kWh,GivEnergy import kWh,worst day difference,"
+                "gas half hours,gas kWh,readings import kWh,readings export kWh,readings gas kWh,readings import days,"
+                "readings export days,readings gas days,billed import kWh,billed export kWh,billed gas kWh,"
+                "billed import days,billed export days,billed gas days\n");
 
         for (int i = 0; i < scratch.count; i++) {
             const tAnalysisMonth * m = &scratch.months[i];
 
-            fprintf(file, "%s,%d,%d,%d,%.1f,%.1f,%.2f,%.2f,%.1f,%.1f,%.1f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f\n", m->month,
+            fprintf(file, "%s,%d,%d,%d,%.1f,%.1f,%.2f,%.2f,%.1f,%.1f,%.1f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%d,%.1f,%.1f,%.3f,"
+                    "%d,%.1f,%.1f,%.1f,%.1f,%d,%d,%d,%.1f,%.1f,%.1f,%d,%d,%d\n", m->month,
                     m->days, m->daysInMonth, m->modelSlots, m->importKwh, m->exportKwh, m->energyPence / 100.0,
                     m->standingPence / 100.0, m->homeKwh, m->solarKwh, m->carKwh, m->carPence / 100.0,
                     m->paidPence / 100.0, m->noBatteryPence / 100.0, m->noSystemPence / 100.0,
-                    (m->noBatteryPence - m->paidPence) / 100.0, (m->noSystemPence - m->paidPence) / 100.0);
+                    (m->noBatteryPence - m->paidPence) / 100.0, (m->noSystemPence - m->paidPence) / 100.0,
+                    m->checkSlots, m->checkMeterKwh, m->checkGeKwh, m->checkWorstDay, m->gasSlots, m->gasKwh,
+                    m->regKwh[0], m->regKwh[1], m->regKwh[2], m->regDays[0], m->regDays[1], m->regDays[2],
+                    m->billKwh[0], m->billKwh[1], m->billKwh[2], m->billDays[0], m->billDays[1], m->billDays[2]);
         }
 
         fclose(file);

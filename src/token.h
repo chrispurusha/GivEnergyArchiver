@@ -39,11 +39,10 @@ void token_trim(char * token);   // a pasted token's stray spaces and line ends
 bool token_save(const char * token);
 bool token_forget(void);
 
-// An Octopus API key, the same way: $OCTOPUS_API_KEY (the current account only), else the Keychain. `slot` is
-// OCTO_CURRENT or OCTO_OLDER: an account from before a change has its own key (notes §5).
-tTokenSource octopus_key_lookup(int slot, char * out, size_t outSize);
-bool octopus_key_save(int slot, const char * key);
-bool octopus_key_forget(int slot);
+// The Octopus API key, the same way: $OCTOPUS_API_KEY, else the Keychain.
+tTokenSource octopus_key_lookup(char * out, size_t outSize);
+bool octopus_key_save(const char * key);
+bool octopus_key_forget(void);
 
 // The MyEnergi API key (its user name, the hub serial, is in the archive's meta): $MYENERGI_API_KEY, else the Keychain.
 tTokenSource myenergi_key_lookup(char * out, size_t outSize);
@@ -52,11 +51,12 @@ bool myenergi_key_forget(void);
 
 // Every key at once, from one Keychain read (notes §6). Clear it after use.
 typedef struct {
-    tTokenSource givenergy, octopus, octopusOlder, myenergi;
+    tTokenSource givenergy, octopus, myenergi;
     char         givenergyKey[1024];
     char         octopusKey[256];
-    char         octopusOlderKey[256];
     char         myenergiKey[256];
+    int          keychainError;   // 0, or the Keychain's error when it could not be read (token.c notes §8)
+    int          keychainStatus;  // the Keychain's answer as it came, errSecItemNotFound included
 } tCredentials;
 
 void credentials_lookup(tCredentials * out);

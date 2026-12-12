@@ -203,13 +203,15 @@ Octopus's GraphQL API lists `completedDispatches` and `plannedDispatches` (Intel
 slots). It wants a token rather than the REST key; whether one can be had from the API key, and how far back the
 completed list goes (probably not far, so it would be archived daily from then on), is to be found out.
 
-### 7.5 An older account
+### 7.5 Monthly register readings (2026-12-12)
 
-A key reads only its own login's accounts, and an account gives readings only for its time
-on supply, so readings from before a change of account need that account and its key. Octopus > Set Up Older
-Account... keeps a second account number and key; Fetch History reads both and the analysis merges them by half
-hour (`code-notes/octoFetch.c.md` §7). Added 2026-12-12, when the current account's readings stopped at December
-2024 while its tariff history went back to 2022.
+The REST API's half hours start when the meter's half-hourly feed began (December 2024 here), though the account
+and meters go back to April 2022. Octopus's GraphQL API has each meter's register readings back to the start of
+supply, mostly monthly, so each fetch also stores those and the analysis turns them into calendar months for the
+years the half hours miss, drawn in their own colour (`code-notes/octoFetch.c.md` §10, §11). Readings cannot go
+back before the account's supply began. An "older account" slot, tried first, was removed: the account had been
+the same throughout. Where the readings have gaps, the kWh on each bill's energy charges fill them, in their own
+colour (`code-notes/octoFetch.c.md` §12).
 
 ## 8. Credentials
 
@@ -257,7 +259,7 @@ house details and car mileage are settings the owner types in, kept in the prefs
 
 | Item | Source | State |
 |---|---|---|
-| Electricity in/out, half-hourly | Octopus readings; GivEnergy | Have (Octopus from Dec 2024; older account may fill 2022-24, §7.5) |
+| Electricity in/out, half-hourly | Octopus readings; GivEnergy | Have (half-hourly from Dec 2024; monthly readings from April 2022, §7.5) |
 | Solar, home, battery | GivEnergy data points | Have, as far as the fetch has reached |
 | Car charging, grid and solar | zappi, from 2023-08-23 (§9) | Have |
 | Tariffs, electricity | Octopus | Have, from April 2022 |

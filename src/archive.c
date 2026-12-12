@@ -100,6 +100,26 @@ bool archive_set_meta(const char * key, const char * value) {
     return step_done(statement);
 }
 
+// When the newest page of `kind` was stored, "" when none
+bool archive_get_page_time(const char * kind, char * out, int outSize) {
+    sqlite3_stmt * statement = prepare("SELECT max(fetched_at) FROM pages WHERE kind = ?");
+    bool           found     = false;
+
+    out[0] = '\0';
+
+    if (statement == NULL) {
+        return false;
+    }
+    sqlite3_bind_text(statement, 1, kind, -1, SQLITE_TRANSIENT);
+
+    if (sqlite3_step(statement) == SQLITE_ROW && sqlite3_column_text(statement, 0) != NULL) {
+        snprintf(out, (size_t)outSize, "%s", (const char *)sqlite3_column_text(statement, 0));
+        found = true;
+    }
+    sqlite3_finalize(statement);
+    return found;
+}
+
 bool archive_get_meta(const char * key, char * out, int outSize) {
     sqlite3_stmt * statement = prepare("SELECT value FROM meta WHERE key = ?");
     bool           found     = false;

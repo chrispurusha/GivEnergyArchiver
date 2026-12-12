@@ -42,8 +42,6 @@ void app_setup_givenergy(void);
 void app_setup_myenergi(void);
 void app_toggle_identifiers(void);
 bool app_identifiers_hidden(void);
-void app_setup_octopus_older(void);
-void app_forget_octopus_older(void);
 void app_forget_myenergi(void);
 void app_recalculate(void);
 void app_export_csv(void);

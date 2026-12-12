@@ -49,5 +49,6 @@ void http_client_shutdown(tHttpClient * client);   // clears the credentials
 // A GET, or a POST of `jsonBody`. `withCredentials` false sends none (public endpoints).
 bool http_request(tHttpClient * client, const char * url, const char * jsonBody, bool withCredentials, tHttpResponse * response);
 void http_response_free(tHttpResponse * response);
+void http_set_cancel(bool ( *cancel )(void)); // asked during each transfer; true aborts it
 
 #endif // __HTTP_H__

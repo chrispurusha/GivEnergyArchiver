@@ -24,7 +24,7 @@
 #include <stdbool.h>
 
 #define ANALYSIS_MAX_MONTHS      (120)
-#define ANALYSIS_MAX_SESSIONS    (400)
+#define ANALYSIS_MAX_SESSIONS    (2500)   // graphics notes §21: every session, for the CAR list
 
 // One calendar month (local time). Money in pence, VAT included; energy in kWh.
 typedef struct {
@@ -47,6 +47,17 @@ typedef struct {
     double paidPence;         // the three ways of meeting the same use, over model half hours (notes §4)
     double noBatteryPence;
     double noSystemPence;
+    int    checkSlots;        // notes §12: half hours with both the meter's import and GivEnergy's
+    double checkMeterKwh;     // ... the meter's import over them
+    double checkGeKwh;        // ... GivEnergy's grid import over them
+    double checkWorstDay;     // the worst whole day's difference, as a fraction of the meter's (0.1 = 10%)
+    int    gasSlots;          // gas half hours held, and their kWh (from the case study's months)
+    double gasKwh;
+    double regKwh[3];         // notes §13: from the meters' monthly readings - import, export, gas
+    int    regDays[3];        // ... days of the month they span
+    double billKwh[3];        // notes §14: the kWh on the bills, spread by day - import, export, gas
+    int    billDays[3];       // ... days of the month billed
+    double petrolPence;       // notes §15: the UK's mean pump price that month, pence a litre; 0 when not held
 } tAnalysisMonth;
 
 // A run of car-charging half hours with no gap (notes §5).

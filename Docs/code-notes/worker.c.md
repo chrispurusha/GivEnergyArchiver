@@ -75,3 +75,20 @@ just after launch, analysing the archive, which made the gap wide.
 `analysed` turns true when the first analysis since launch finishes and stays true; the window uses it to tell
 "still reading" from "nothing there" (`graphics.c` notes §15).
 
+## 13. Quitting promptly (2026-12-12)
+
+Quitting joins the worker, so whatever it is doing has to end quickly: `worker_quit()` asks the fetch to stop
+(waits end, `fetch.c` notes §10; a transfer under way is aborted through `http_set_cancel()`, `http.c` notes §5),
+and interrupts an analysis under way with `sqlite3_interrupt()`, which is safe from another thread. The
+interrupted analysis is simply abandoned; nothing it builds is kept.
+
+## 14. Days covered by monthly readings (2026-12-12)
+
+On the Octopus row a day with no half hours (not fetched, or none there) that lies between the first and last
+import readings used is marked `WORKER_DAY_READINGS`, drawn teal. The readings are parsed again only when a new
+answer has been stored (`archive_get_page_time()`), not at every refresh.
+
+## 15. Days covered by bills (2026-12-12)
+
+After the readings (§14), a day still without half hours that lies within the import bills' span (both ends
+included) is marked `WORKER_DAY_BILLS`, drawn lilac on the Octopus bar.

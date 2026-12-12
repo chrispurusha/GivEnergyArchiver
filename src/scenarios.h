@@ -27,7 +27,10 @@
 
 // The owner's figures for the case study (notes §1). Kept in the prefs; zero where not given.
 typedef struct {
-    double installPounds;       // solar and battery, as fitted
+    double installPounds;       // solar and battery, as fitted, when not split into the three below
+    double solarPounds;         // notes §7: the panels and their fitting
+    double inverterPounds;
+    double batteryPounds;
     double petrolPencePerLitre;
     double mpg;                 // the petrol car the EV is compared with (UK gallons)
     double evMilesPerKwh;
@@ -80,8 +83,15 @@ typedef struct {
     double    selfSufficiency;  // of the house's electricity (car included), the share not bought (0..1)
     double    solarKwh;
     double    homeKwh;
-    double    paybackYears;     // the install cost over the system's yearly saving; 0 when not known
+    double    paybackYears;        // the install cost over the system's yearly saving; 0 when not known
+    double    systemPounds;        // notes §7: the three parts, or the one install cost
+    double    solarPaybackYears;   // panels and inverter over the solar's saving alone; 0 when not known
+    double    batteryPaybackYears; // the battery over what it adds to the solar's saving
     double    farmPaybackYears;
+    double    petrolPence;         // notes §6: pence a litre used, the year's pump prices weighted by charging
+    bool      petrolFromPrices;    // false: the setting, for want of pump prices
+    double    petrolKg;            // a year's petrol for the car's miles, kg CO2
+    double    evKg;                // the car's charging, kg CO2 at the grid's intensity each half hour
     tScenario scenarios[eScenarioCount];
 } tScenarios;
 

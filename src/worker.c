@@ -19,16 +19,19 @@
 // Notes: Docs/code-notes/worker.c.md - "// notes §k" refers there.
 
 #include <pthread.h>
+#include <sqlite3.h>
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
 
 #include "archive.h"
 #include "ciFetch.h"
+#include "fuelFetch.h"
 #include "scenarios.h"
 #include "dates.h"
 #include "fetch.h"
 #include "geApi.h"
+#include "http.h"
 #include "meFetch.h"
 #include "octoFetch.h"
 #include "report.h"
@@ -75,6 +78,50 @@ static void yesterday(char * out) {
 }
 
 // Worker thread only: reads the archive into the shared state.
+// notes §14: days with no half hours but between two import readings; the span is worked out again only when a
+// new answer has been stored
+static void mark_span(const char * from, int days, unsigned char * states, const tRegisterHistory * history,
+                      bool lastIncluded, unsigned char state) {
+    char date[DATE_LENGTH];
+    int  past = lastIncluded ? 1 : 0;
+
+    if (history->from[OCTO_REG_IMPORT][0] == '\0') {
+        return;
+    }
+    snprintf(date, sizeof(date), "%s", from);
+
+    for (int i = 0; i < days; i++) {
+        if (  (states[i] == eDayMissing || states[i] == eDayEmpty) && strcmp(date, history->from[OCTO_REG_IMPORT]) >= 0
+           && strcmp(date, history->to[OCTO_REG_IMPORT]) < past) {
+            states[i] = state;
+        }
+        date_shift(date, 1, false);
+    }
+}
+
+static void mark_readings(const char * from, int days, unsigned char * states) {
+    static tRegisterHistory readings;
+    static tRegisterHistory bills;
+    static char             stored[2][32] = {"?", "?"};
+    char                    fetched[32]   = "";
+
+    archive_get_page_time(OCTO_KIND_READINGS, fetched, sizeof(fetched));
+
+    if (strcmp(fetched, stored[0]) != 0) {
+        octo_register_history(&readings);
+        snprintf(stored[0], sizeof(stored[0]), "%s", fetched);
+    }
+    fetched[0] = '\0';
+    archive_get_page_time(OCTO_KIND_BILLS, fetched, sizeof(fetched));
+
+    if (strcmp(fetched, stored[1]) != 0) {
+        octo_bill_history(&bills);
+        snprintf(stored[1], sizeof(stored[1]), "%s", fetched);
+    }
+    mark_span(from, days, states, &readings, false, WORKER_DAY_READINGS);
+    mark_span(from, days, states, &bills, true, WORKER_DAY_BILLS);   // a bill's last day is billed
+}
+
 static void refresh_state(bool checkToken) {
     static tWorkerState fresh;   // large: kept off the thread's stack
     static tCredentials keys;
@@ -84,10 +131,14 @@ static void refresh_state(bool checkToken) {
 
     if (checkToken) {   // notes §4: one Keychain read for all of them
         credentials_lookup(&keys);
-        fresh.haveToken        = (keys.givenergy != eTokenNone);
-        fresh.haveOctoKey      = (keys.octopus != eTokenNone);
-        fresh.haveOctoOlderKey = (keys.octopusOlder != eTokenNone);
-        fresh.haveMeKey        = (keys.myenergi != eTokenNone);
+        fresh.haveToken     = (keys.givenergy != eTokenNone);
+
+        if (keys.keychainError != 0) {   // token.c notes §8: say what the Keychain answered
+            report("Keychain: no keys read (answer %d)", keys.keychainStatus);
+        }
+        fresh.keychainError = keys.keychainError;
+        fresh.haveOctoKey   = (keys.octopus != eTokenNone);
+        fresh.haveMeKey     = (keys.myenergi != eTokenNone);
         memset(&keys, 0, sizeof(keys));
     }
     fresh.requestsToday     = archive_requests_today(GE_SERVICE_GIVENERGY);
@@ -99,7 +150,6 @@ static void refresh_state(bool checkToken) {
         archive_summary(OCTO_KIND_EXPORT, NULL, &fresh.octoExport);
         archive_summary(OCTO_KIND_RATES, NULL, &fresh.octoRates);
     }
-    archive_get_meta(octo_account_meta(OCTO_OLDER), fresh.octoOlder, sizeof(fresh.octoOlder));
 
     if (archive_get_meta("myenergi_hub", fresh.meHub, sizeof(fresh.meHub)) && fresh.meHub[0] != '\0') {
         archive_get_meta("myenergi_zappi", fresh.meZappi, sizeof(fresh.meZappi));
@@ -133,6 +183,7 @@ static void refresh_state(bool checkToken) {
                                                 WORKER_MAX_DAYS);
         archive_day_states(OCTO_KIND_IMPORT, NULL, fresh.coverageFrom, last, fresh.coverage[eSourceOctopus],
                            WORKER_MAX_DAYS);
+        mark_readings(fresh.coverageFrom, fresh.coverageDays, fresh.coverage[eSourceOctopus]);
         archive_day_states(ME_KIND_MINUTES, NULL, fresh.coverageFrom, last, fresh.coverage[eSourceMyEnergi],
                            WORKER_MAX_DAYS);
     }
@@ -141,9 +192,9 @@ static void refresh_state(bool checkToken) {
     fresh.haveToken = checkToken ? fresh.haveToken : sState.haveToken;
 
     if (!checkToken) {
-        fresh.haveOctoKey      = sState.haveOctoKey;
-        fresh.haveOctoOlderKey = sState.haveOctoOlderKey;
-        fresh.haveMeKey        = sState.haveMeKey;
+        fresh.haveOctoKey   = sState.haveOctoKey;
+        fresh.haveMeKey     = sState.haveMeKey;
+        fresh.keychainError = sState.keychainError;
     }
     fresh.analysing = sState.analysing;
     fresh.analysed  = sState.analysed;
@@ -217,23 +268,17 @@ static void run_givenergy(tFetchRequest * request) {
     ge_api_shutdown();
 }
 
-static void run_octopus(tFetchRequest * request, int slot) {
-    char * key = (slot == OCTO_OLDER) ? request->octoOlderKey : request->octoKey;
-
-    if (!octo_init(key)) {
+static void run_octopus(tFetchRequest * request) {
+    if (!octo_init(request->octoKey)) {
+        memset(request->octoKey, 0, sizeof(request->octoKey));
         report("Could not start the network layer");
         return;
     }
-    memset(key, 0, 256);
-
-    if (slot == OCTO_OLDER) {
-        report("Octopus: the older account");
-    }
-    octo_fetch(slot);
+    memset(request->octoKey, 0, sizeof(request->octoKey));
+    octo_fetch();
 
     if (octo_key_refused()) {
-        report("Octopus refused the key: check it, or enter another after Octopus > %s",
-               (slot == OCTO_OLDER) ? "Forget Older Account Key..." : "Forget Key...");
+        report("Octopus refused the key: check it, or enter another after Octopus > Forget Key...");
     }
     report("Octopus: %ld request%s made", octo_request_count(), (octo_request_count() == 1) ? "" : "s");
     octo_shutdown();
@@ -264,11 +309,7 @@ static void save_typed_keys(const tFetchRequest * request) {
     }
 
     if (request->octoKeyTyped) {
-        any = octopus_key_save(OCTO_CURRENT, request->octoKey) || any;
-    }
-
-    if (request->octoOlderKeyTyped) {
-        any = octopus_key_save(OCTO_OLDER, request->octoOlderKey) || any;
+        any = octopus_key_save(request->octoKey) || any;
     }
 
     if (request->meKeyTyped) {
@@ -289,11 +330,7 @@ static void run_fetch(void) {
     pthread_mutex_unlock(&sLock);
 
     if (request.octoAccount[0] != '\0') {
-        archive_set_meta(octo_account_meta(OCTO_CURRENT), request.octoAccount);
-    }
-
-    if (request.octoOlderAccount[0] != '\0') {
-        archive_set_meta(octo_account_meta(OCTO_OLDER), request.octoOlderAccount);
+        archive_set_meta(OCTO_ACCOUNT_META, request.octoAccount);
     }
 
     if (request.meHub[0] != '\0') {
@@ -307,11 +344,7 @@ static void run_fetch(void) {
     }
 
     if (request.octoKey[0] != '\0' && !fetch_stop_requested()) {
-        run_octopus(&request, OCTO_CURRENT);
-    }
-
-    if (request.octoOlderKey[0] != '\0' && !fetch_stop_requested()) {
-        run_octopus(&request, OCTO_OLDER);
+        run_octopus(&request);
     }
 
     if (request.meKey[0] != '\0' && !fetch_stop_requested()) {
@@ -320,6 +353,10 @@ static void run_fetch(void) {
 
     if (!fetch_stop_requested()) {
         ci_fetch();   // public; needs the Octopus region
+    }
+
+    if (!fetch_stop_requested()) {
+        fuel_fetch();   // public; at most weekly
     }
     memset(&request, 0, sizeof(request));
 }
@@ -356,6 +393,8 @@ static tCommand next_command(void) {
 
 static void * worker_main(void * unused) {
     (void)unused;
+
+    http_set_cancel(fetch_stop_requested);
 
     if (!archive_open(sArchivePath)) {
         return NULL;
@@ -442,6 +481,12 @@ bool worker_start(const char * archivePath, void (*wake)(void)) {
 void worker_quit(void) {
     fetch_request_stop();
     post(eCommandQuit);
+    pthread_mutex_lock(&sLock);   // notes §13: an analysis under way ends at once
+
+    if (sState.analysing) {
+        sqlite3_interrupt(archive_db());
+    }
+    pthread_mutex_unlock(&sLock);
     pthread_join(sThread, NULL);
 }
 

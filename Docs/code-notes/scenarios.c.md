@@ -49,3 +49,20 @@ dear. Payback is the install cost over Baseline less Solar + battery (the car is
 `scenarios.csv` beside the others: a row per scenario with its pounds, its saving against the baseline in pounds
 and as a percentage of the baseline's total, kWh, litres, kg and what it assumes, then the
 year, the months it rests on, self-sufficiency, mean intensity, miles and the paybacks.
+
+## 6. Petrol at the year's pump prices (2026-12-12)
+
+The petrol car the EV is compared with is priced at the case year's UK pump prices rather than one setting: each
+month's mean price weighted by the car's kWh that month (so a month of heavy driving counts for more), or a plain
+mean where the car's kWh are not known. The setting is used only when no prices are held. The year's petrol kg CO2
+and the charging's kg CO2 (at the grid's intensity each half hour charged) are kept for the emissions line, which
+says what the EV emits against petrol for the same miles.
+
+## 7. Payback by part (2026-12-12)
+
+The install can be given as three costs, the panels, the inverter and the battery, or as one figure for the whole
+(used only when the three are all zero). The system's payback is its cost over what solar and battery save a year
+against the baseline. The panels and inverter (the inverter goes with the solar, which cannot run without it) are
+set against the solar's saving alone ("Solar only"), and the battery against what it adds on top ("Solar +
+battery" less "Solar only"). The parts' paybacks need not add up to the whole: the solar alone is reckoned on the
+plain tariff, the system on the owner's own.

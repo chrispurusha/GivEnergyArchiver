@@ -32,4 +32,4 @@ once. A 401 or 403 from Octopus is reported.
 Set up in the app only (the hub serial and key dialog); `fetch` then fetches it too, with the key from the
 Keychain or `$MYENERGI_API_KEY`, and `status` lists the zappi's days.
 
-`fetch` reads the older Octopus account too when its key is in the Keychain (set up in the app).
+`fetch` also reads the meters' monthly register readings from Octopus's GraphQL API (`octoFetch.c` notes §10).

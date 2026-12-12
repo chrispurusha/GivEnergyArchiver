@@ -122,6 +122,33 @@ static void scale_year(tYearSums * y, double e, double g) {
     }
 }
 
+// notes §6: the year's monthly UK pump prices, each month weighted by the car's kWh that month
+static void petrol_price(const tAnalysis * analysis, const tCaseSettings * settings, tScenarios * out) {
+    double weighted = 0.0;
+    double weights  = 0.0;
+    double plain    = 0.0;
+    int    months   = 0;
+
+    for (int i = 0; i < analysis->count; i++) {
+        const tAnalysisMonth * m = &analysis->months[i];
+
+        if (strcmp(m->month, out->from) < 0 || strcmp(m->month, out->to) > 0 || m->petrolPence <= 0.0) {
+            continue;
+        }
+        plain += m->petrolPence;
+        months++;
+
+        if (m->homeDays > 0 && m->carKwh > 0.0) {
+            weighted += m->carKwh * m->petrolPence;
+            weights  += m->carKwh;
+        }
+    }
+
+    out->petrolFromPrices = (months > 0);
+    out->petrolPence      = (weights > 0.0) ? weighted / weights : (months > 0) ? plain / months
+                                                                                 : settings->petrolPencePerLitre;
+}
+
 static tScenario * set(tScenarios * out, tScenarioId id, const char * name, const char * note) {
     tScenario * s = &out->scenarios[id];
 
@@ -155,8 +182,11 @@ bool scenarios_compute(const tAnalysis * analysis, const tCaseSettings * setting
     out->selfSufficiency         = (y.home > 0.0) ? fmax(0.0, 1.0 - y.imp / y.home) : 0.0;
     out->miles                   = (settings->annualMiles > 0.0) ? settings->annualMiles : y.car * settings->evMilesPerKwh;
     litres                       = (settings->mpg > 0.0) ? out->miles / settings->mpg * LITRES_PER_GALLON : 0.0;
-    petrolP                      = litres * settings->petrolPencePerLitre;
+    petrol_price(analysis, settings, out);
+    petrolP                      = litres * out->petrolPence;
     petrolKg                     = litres * PETROL_KG_PER_LITRE;
+    out->petrolKg                = petrolKg;
+    out->evKg                    = y.carG / 1000.0;
     gasKg                        = y.gas * GAS_KG_PER_KWH;
     hpFactor                     = (settings->heatPumpCop > 0.0) ? settings->boilerEfficiency / settings->heatPumpCop : 0.0;
     credit                       = (settings->farmCreditPence > 0.0) ? settings->farmCreditPence : (y.exp > 0.0) ? y.exportP / y.exp : 0.0;
@@ -249,8 +279,23 @@ bool scenarios_compute(const tAnalysis * analysis, const tCaseSettings * setting
 
     saving                       = scenario_total_pence(&out->scenarios[eScenarioBaseline]) - scenario_total_pence(&out->scenarios[eScenarioSolarBattery]);
 
-    if (settings->installPounds > 0.0 && saving > 0.0 && out->haveBaseline) {
-        out->paybackYears = settings->installPounds * 100.0 / saving;
+    // notes §7: the whole system, and its parts where their costs are given
+    out->systemPounds            = settings->solarPounds + settings->inverterPounds + settings->batteryPounds;
+    out->systemPounds            = (out->systemPounds > 0.0) ? out->systemPounds : settings->installPounds;
+
+    if (out->systemPounds > 0.0 && saving > 0.0 && out->haveBaseline) {
+        double solo  = scenario_total_pence(&out->scenarios[eScenarioBaseline]) - scenario_total_pence(&out->scenarios[eScenarioSolar]);
+        double added = saving - solo;
+
+        out->paybackYears = out->systemPounds * 100.0 / saving;
+
+        if (settings->solarPounds + settings->inverterPounds > 0.0 && solo > 0.0) {
+            out->solarPaybackYears = (settings->solarPounds + settings->inverterPounds) * 100.0 / solo;
+        }
+
+        if (settings->batteryPounds > 0.0 && added > 0.0) {
+            out->batteryPaybackYears = settings->batteryPounds * 100.0 / added;
+        }
     }
 
     if (settings->farmPounds > 0.0 && settings->farmKwhPerYear * credit > 0.0) {
@@ -289,9 +334,11 @@ bool scenarios_write_csv(const char * folder, const tScenarios * scenarios) {
 
     fprintf(file, "\nyear,%s to %s\nmonths with GivEnergy detail,%d\nmonths with gas readings,%d\n"
             "self-sufficiency,%.3f\nmean grid intensity g/kWh,%.0f\nmiles,%.0f\npayback years,%.1f\n"
-            "solar farm payback years,%.1f\n", scenarios->from, scenarios->to, scenarios->monthsModelled,
+            "solar farm payback years,%.1f\nsolar and inverter payback years,%.1f\nbattery payback years,%.1f\npetrol pence a litre,%.1f,%s\n", scenarios->from, scenarios->to, scenarios->monthsModelled,
             scenarios->monthsGas, scenarios->selfSufficiency, scenarios->meanIntensity, scenarios->miles,
-            scenarios->paybackYears, scenarios->farmPaybackYears);
+            scenarios->paybackYears, scenarios->farmPaybackYears, scenarios->solarPaybackYears,
+            scenarios->batteryPaybackYears, scenarios->petrolPence,
+            scenarios->petrolFromPrices ? "UK pump prices (DESNZ) weighted by charging" : "setting");
     fclose(file);
     return true;
 }

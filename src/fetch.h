@@ -46,6 +46,7 @@ bool fetch_history(const tFetchOptions * options);
 // From another thread: the run ends before its next request. Cleared at the start of the next run by the caller.
 void fetch_request_stop(void);
 void fetch_clear_stop(void);
-bool fetch_stop_requested(void);   // shared with the Octopus fetch
+void fetch_sleep(unsigned seconds); // returns early when a stop is asked
+bool fetch_stop_requested(void);    // shared with the Octopus fetch
 
 #endif // __FETCH_H__

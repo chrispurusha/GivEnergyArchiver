@@ -35,7 +35,6 @@
 typedef enum {
     eCredGivEnergy,
     eCredOctopus,
-    eCredOctopusOlder,
     eCredMyEnergi,
     eCredCount
 } tCredential;
@@ -44,10 +43,9 @@ static const struct {
     const char * field;        // the name in the bundle
     const char * environment;  // the variable standing in for it, if any
 } kCredentials[eCredCount] = {
-    {"givenergy",     "GIVENERGY_TOKEN" },
-    {"octopus",       "OCTOPUS_API_KEY" },
-    {"octopus-older", NULL              },
-    {"myenergi",      "MYENERGI_API_KEY"},
+    {"givenergy", "GIVENERGY_TOKEN" },
+    {"octopus",   "OCTOPUS_API_KEY" },
+    {"myenergi",  "MYENERGI_API_KEY"},
 };
 
 static void trim(char * s) {
@@ -72,15 +70,22 @@ static CFMutableDictionaryRef keychain_query(const char * accountName) {   // no
     return query;
 }
 
-static bool keychain_read(const char * accountName, char * out, size_t outSize) {
+// `status` (may be NULL) gets the Keychain's answer: errSecItemNotFound is the only safe "nothing there" (notes §7)
+static bool keychain_read_status(const char * accountName, char * out, size_t outSize, OSStatus * status) {
     CFMutableDictionaryRef query  = keychain_query(accountName);
     CFTypeRef              result = NULL;
     bool                   found  = false;
+    OSStatus               answer;
 
     CFDictionarySetValue(query, kSecReturnData, kCFBooleanTrue);
     CFDictionarySetValue(query, kSecMatchLimit, kSecMatchLimitOne);
+    answer = SecItemCopyMatching(query, &result);
 
-    if (SecItemCopyMatching(query, &result) == errSecSuccess && result != NULL) {
+    if (status != NULL) {
+        *status = answer;
+    }
+
+    if (answer == errSecSuccess && result != NULL) {
         CFIndex length = CFDataGetLength((CFDataRef)result);
 
         if ((size_t)length < outSize) {
@@ -92,6 +97,10 @@ static bool keychain_read(const char * accountName, char * out, size_t outSize) 
     }
     CFRelease(query);
     return found;
+}
+
+static bool keychain_read(const char * accountName, char * out, size_t outSize) {
+    return keychain_read_status(accountName, out, outSize, NULL);
 }
 
 static bool keychain_write(const char * accountName, const char * label, const char * value) {
@@ -223,12 +232,21 @@ static bool save_one(tCredential which, const char * value, const char * label) 
     static char values[eCredCount][1024];
     char        bundle[BUNDLE_SIZE];
     bool        ok;
+    OSStatus    status = errSecSuccess;
 
-    bundle_read(bundle, sizeof(bundle));
+    bundle[0] = '\0';
+
+    // notes §7: write only over what was read; a failed read would otherwise lose every other key
+    if (!keychain_read_status(KEYCHAIN_BUNDLE, bundle, sizeof(bundle), &status) && status != errSecItemNotFound) {
+        memset(bundle, 0, sizeof(bundle));
+        report("Could not read the Keychain (error %d), so nothing was saved and the other keys are kept. If macOS asked "
+               "for access, choose Always Allow and enter it again.", (int)status);
+        return false;
+    }
     bundle_values(bundle, values);
     memset(bundle, 0, sizeof(bundle));
     snprintf(values[which], sizeof(values[which]), "%s", (value != NULL) ? value : "");
-    ok = bundle_write(values);
+    ok        = bundle_write(values);
     memset(values, 0, sizeof(values));
 
     if (ok && value != NULL) {
@@ -238,13 +256,18 @@ static bool save_one(tCredential which, const char * value, const char * label) 
 }
 
 void credentials_lookup(tCredentials * out) {   // notes §6: one Keychain read for every key
-    char bundle[BUNDLE_SIZE];
+    char     bundle[BUNDLE_SIZE] = "";
+    OSStatus status              = errSecSuccess;
 
-    bundle_read(bundle, sizeof(bundle));
-    out->givenergy    = lookup(bundle, eCredGivEnergy, out->givenergyKey, sizeof(out->givenergyKey));
-    out->octopus      = lookup(bundle, eCredOctopus, out->octopusKey, sizeof(out->octopusKey));
-    out->octopusOlder = lookup(bundle, eCredOctopusOlder, out->octopusOlderKey, sizeof(out->octopusOlderKey));
-    out->myenergi     = lookup(bundle, eCredMyEnergi, out->myenergiKey, sizeof(out->myenergiKey));
+    // notes §8: a read that fails is not "no keys"; say so, so nothing asks for them again
+    if (!keychain_read_status(KEYCHAIN_BUNDLE, bundle, sizeof(bundle), &status) && status != errSecItemNotFound) {
+        bundle[0] = '\0';
+    }
+    out->keychainStatus = (int)status;
+    out->keychainError  = (status == errSecSuccess || status == errSecItemNotFound) ? 0 : (int)status;
+    out->givenergy      = lookup(bundle, eCredGivEnergy, out->givenergyKey, sizeof(out->givenergyKey));
+    out->octopus        = lookup(bundle, eCredOctopus, out->octopusKey, sizeof(out->octopusKey));
+    out->myenergi       = lookup(bundle, eCredMyEnergi, out->myenergiKey, sizeof(out->myenergiKey));
     memset(bundle, 0, sizeof(bundle));
 }
 
@@ -264,17 +287,16 @@ bool token_forget(void) {
     return save_one(eCredGivEnergy, NULL, NULL);
 }
 
-tTokenSource octopus_key_lookup(int slot, char * out, size_t outSize) {   // notes §3, §5
-    return lookup_one((slot == 0) ? eCredOctopus : eCredOctopusOlder, out, outSize);
+tTokenSource octopus_key_lookup(char * out, size_t outSize) {   // notes §3
+    return lookup_one(eCredOctopus, out, outSize);
 }
 
-bool octopus_key_save(int slot, const char * key) {
-    return save_one((slot == 0) ? eCredOctopus : eCredOctopusOlder, key,
-                    (slot == 0) ? "Octopus API key" : "Octopus API key (older account)");
+bool octopus_key_save(const char * key) {
+    return save_one(eCredOctopus, key, "Octopus API key");
 }
 
-bool octopus_key_forget(int slot) {
-    return save_one((slot == 0) ? eCredOctopus : eCredOctopusOlder, NULL, NULL);
+bool octopus_key_forget(void) {
+    return save_one(eCredOctopus, NULL, NULL);
 }
 
 tTokenSource myenergi_key_lookup(char * out, size_t outSize) {   // notes §4

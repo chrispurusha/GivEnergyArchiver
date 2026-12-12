@@ -106,6 +106,21 @@ static size_t on_header(char * data, size_t size, size_t count, void * user) {
     return bytes;
 }
 
+static bool (*sCancel)(void) = NULL;   // notes §5
+
+void http_set_cancel(bool ( *cancel )(void)) {
+    sCancel = cancel;
+}
+
+static int on_progress(void * data, curl_off_t dlTotal, curl_off_t dlNow, curl_off_t ulTotal, curl_off_t ulNow) {
+    (void)data;
+    (void)dlTotal;
+    (void)dlNow;
+    (void)ulTotal;
+    (void)ulNow;
+    return (sCancel != NULL && sCancel()) ? 1 : 0;   // non-zero aborts the transfer
+}
+
 bool http_request(tHttpClient * client, const char * url, const char * jsonBody, bool withCredentials,
                   tHttpResponse * response) {
     CURL *              curl    = client->curl;
@@ -133,6 +148,8 @@ bool http_request(tHttpClient * client, const char * url, const char * jsonBody,
     curl_easy_setopt(curl, CURLOPT_HEADERDATA, response);
     curl_easy_setopt(curl, CURLOPT_TIMEOUT, 120L);
     curl_easy_setopt(curl, CURLOPT_USERAGENT, "GivEnergyArchiver");
+    curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, on_progress);
+    curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
 
     if (withCredentials && client->userPassword[0] != '\0') {
         curl_easy_setopt(curl, CURLOPT_HTTPAUTH, client->digest ? (long)CURLAUTH_DIGEST : (long)CURLAUTH_BASIC);

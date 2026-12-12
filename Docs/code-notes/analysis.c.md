@@ -101,3 +101,28 @@ half hours with the actual and baseline gas rates and the electricity rates of t
 by local month: kWh, pence and grams for each way of meeting the same use, nothing that depends on a setting (the
 heat pump's electricity is linear in the gas, so the setting is applied after). `kCaseYear` sums the standing
 charges over each day of the last twelve complete months: baseline electricity and gas, actual electricity and gas.
+
+## 12. GivEnergy against the meter (2026-12-12)
+
+Each month carries GivEnergy's grid import and the Octopus meter's over the half hours both hold, and the worst
+whole day's difference (days of 48 half hours with at least 1 kWh metered). GivEnergy normally reads a little under
+the meter (a few per cent: its totals step in 0.1 kWh); a month well off, or one bad day,
+points at a fault in reading GivEnergy's pages, as the early midnight reset of §3 did. In `months.csv` too.
+
+## 13. Monthly meter readings (2026-12-12)
+
+After the case study, `merge_registers()` copies each month's gas half hours into the month, then adds the
+meters' monthly readings (`octoFetch.c` notes §11): into the months already there, and as new months where the
+half hours do not reach. They carry readings only; the money, home, solar and model
+columns stay empty for them. `months.csv` gains gas and the readings' kWh and days.
+
+## 14. Billed kWh (2026-12-12)
+
+`merge_registers()` adds the bills' months (`octoFetch.c` notes §12) the same way as the readings, into
+`billKwh`/`billDays`, adding months where neither half hours nor readings reach. MONTHS uses the readings first, the
+bills when the readings do not span the month. `months.csv` gains the billed columns.
+
+## 15. Petrol by month (2026-12-12)
+
+`add_petrol()` puts each month's mean UK pump price (`fuelFetch.c` notes §2) into `petrolPence`, for the case
+study's petrol car (`scenarios.c` notes §6).

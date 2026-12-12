@@ -18,11 +18,14 @@
  */
 // Notes: Docs/code-notes/octoFetch.c.md - "// notes §k" refers there.
 
+#include <limits.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+#include <sqlite3.h>
 
 #include "archive.h"
 #include "dates.h"
@@ -36,7 +39,14 @@
 #define OCTO_RUN_LIMIT          3000  // notes §4
 #define OCTO_PAGE_SIZE          25000
 #define OCTO_RATES_PAGE_SIZE    1500
-#define OCTO_EMPTY_MONTHS       3     // notes §5
+#define OCTO_EMPTY_MONTHS       3                      // notes §5
+#define OCTO_GRAPHQL            "https://api.octopus.energy/v1/graphql/"
+#define GAS_M3_TO_KWH           (1.02264 * 39.5 / 3.6) // as analysis.c
+#define REG_MAX_READS           400
+#define OCTO_BILL_PAGES         20                     // notes §12: 100 charges a page
+#define BILL_MAX_CHARGES        2000
+#define BILL_FIRST_DAY          18262                  // 2020-01-01, the day bitmap's start
+#define BILL_DAYS               7300
 
 static const char * kBases[] = {"https://api.octopus.energy/v1", "https://api.oegb-kraken.energy/v1"};   // notes §1
 
@@ -72,7 +82,6 @@ typedef enum {
 } tOctoResult;
 
 static tHttpClient sClient;
-static char        sKeyPrefix[32];   // notes §7: "" for the current account, "A-XXXXXXXX:" for an older one
 static int         sBase;
 static int         sRunRequests;
 
@@ -153,7 +162,7 @@ static tOctoResult get(const char * target, bool withKey, tHttpResponse * respon
                 return eOctoStop;
             }
             report("Octopus: rate limited; waiting %ld s", wait);
-            sleep((unsigned)wait);
+            fetch_sleep((unsigned)wait);
             continue;
         }
 
@@ -335,7 +344,7 @@ static tOctoResult walk_meter(const tMeter * meter) {
     int          emptyRun = 0;
     bool         seenData = false;
 
-    snprintf(key, sizeof(key), "%s%s/%s", sKeyPrefix, meter->mpan, meter->serial);
+    snprintf(key, sizeof(key), "%s/%s", meter->mpan, meter->serial);
     today_local(today);
     snprintf(month, sizeof(month), "%.7s", today);
     snprintf(floor, sizeof(floor), "%.7s", (meter->from[0] != '\0') ? meter->from : "2015-01");
@@ -343,16 +352,6 @@ static tOctoResult walk_meter(const tMeter * meter) {
     while (strcmp(month, floor) >= 0) {
         int       held;
         tDayState state = archive_day_state(kind, key, month, &held);
-
-        if (sKeyPrefix[0] != '\0' && state != eDayComplete) {   // notes §7: the current account has it already
-            char current[80];
-
-            snprintf(current, sizeof(current), "%s/%s", meter->mpan, meter->serial);
-
-            if (archive_day_state(kind, current, month, &held) == eDayComplete) {
-                state = eDayComplete;
-            }
-        }
 
         if (state == eDayComplete) {
             seenData = true;
@@ -387,7 +386,7 @@ static tOctoResult walk_meter(const tMeter * meter) {
             }
         }
 
-        if (seenData && emptyRun >= OCTO_EMPTY_MONTHS) {   // notes §5
+        if (meter->from[0] == '\0' && seenData && emptyRun >= OCTO_EMPTY_MONTHS) {   // notes §5: only with no known start
             break;
         }
         date_shift(month, -1, true);
@@ -526,18 +525,480 @@ static tOctoResult fetch_baseline(const tAccount * account) {
     return eOctoOk;
 }
 
-const char * octo_account_meta(int slot) {
-    return (slot == OCTO_OLDER) ? "octopus_account_older" : "octopus_account";
+// ---- register readings, from the GraphQL API (notes §10) ----
+
+static const char * kReadingsQuery =
+    "query($acc:String!){account(accountNumber:$acc){properties{"
+    "electricityMeterPoints{direction meters(includeInactive:true){consumptionUnits "
+    "readings(first:100){pageInfo{hasNextPage} edges{node{readAt source registers{value isQuarantined}}}}}}"
+    "gasMeterPoints{meters(includeInactive:true){consumptionUnits "
+    "readings(first:100){pageInfo{hasNextPage} edges{node{readAt source registers{value isQuarantined}}}}}}}}}";
+
+// notes §12: the energy charges on the bills, each with the kWh billed for its period
+static const char * kBillsQuery    =
+    "query($acc:String!,$after:String){account(accountNumber:$acc){transactions(first:100,after:$after,"
+    "transactionTypes:[ENERGY_CHARGES]){pageInfo{hasNextPage endCursor} edges{node{__typename postedDate "
+    "... on Charge{title isReversed isExport consumption{startDate endDate quantity unit}}}}}}}";
+
+static void fetch_bills(const char * account) {
+    static char   body[4096];
+    char          after[256]  = "";
+    char          cursor[256] = "";
+    tHttpResponse response;
+    int           page        = 0;
+    bool          more        = true;
+
+    while (more && page < OCTO_BILL_PAGES && sRunRequests < OCTO_RUN_LIMIT && !fetch_stop_requested()) {
+        if (after[0] == '\0') {
+            snprintf(body, sizeof(body), "{\"query\":\"%s\",\"variables\":{\"acc\":\"%s\"}}", kBillsQuery, account);
+        } else {
+            snprintf(body, sizeof(body), "{\"query\":\"%s\",\"variables\":{\"acc\":\"%s\",\"after\":\"%s\"}}",
+                     kBillsQuery, account, after);
+        }
+        sRunRequests++;
+        archive_count_request(GE_SERVICE_OCTOPUS);
+
+        if (  !http_request(&sClient, OCTO_GRAPHQL, body, true, &response) || response.status != 200
+           || strstr(response.body, "\"errors\"") != NULL || strstr(response.body, "\"edges\"") == NULL) {
+            report("Octopus: the bills were refused (HTTP %ld)", response.status);
+            http_response_free(&response);
+            return;
+        }
+
+        if (page == 0) {
+            archive_delete_pages(OCTO_KIND_BILLS, "-", "-");   // replaced whole each time
+        }
+        page++;
+        archive_store_page(OCTO_KIND_BILLS, "-", "-", page, response.body);
+        more = (strstr(response.body, "\"hasNextPage\":true") != NULL)
+               && archive_json_text(response.body, "$.data.account.transactions.pageInfo.endCursor", cursor,
+                                    sizeof(cursor));
+        snprintf(after, sizeof(after), "%s", cursor);
+        http_response_free(&response);
+    }
+    report("Octopus: the kWh on %d page%s of bills", page, (page == 1) ? "" : "s");
 }
 
-bool octo_fetch(int slot) {
+static tOctoResult fetch_register_readings(const char * account) {
+    static char   body[4096];
+    static char   saved[sizeof(sClient.userPassword)];
+    static char   token[2048];
+    size_t        keyLength = strlen(sClient.userPassword);   // "key:"
+    tHttpResponse response;
+    bool          ok;
+
+    if (keyLength < 2 || sRunRequests + 2 > OCTO_RUN_LIMIT) {
+        return eOctoFailed;
+    }
+    snprintf(body, sizeof(body), "{\"query\":\"mutation($k:String!){obtainKrakenToken(input:{APIKey:$k}){token}}\","
+             "\"variables\":{\"k\":\"%.*s\"}}", (int)(keyLength - 1), sClient.userPassword);
+    sRunRequests++;
+    archive_count_request(GE_SERVICE_OCTOPUS);
+    ok = http_request(&sClient, OCTO_GRAPHQL, body, false, &response);   // the key goes in the body, not a header
+    memset(body, 0, sizeof(body));
+
+    if (  !ok || response.status != 200
+       || !archive_json_text(response.body, "$.data.obtainKrakenToken.token", token, sizeof(token))) {
+        report("Octopus: no token from its GraphQL API (HTTP %ld), so no meter readings this time", response.status);
+        http_response_free(&response);
+        return eOctoFailed;
+    }
+    http_response_free(&response);
+
+    memcpy(saved, sClient.userPassword, sizeof(saved));   // the token alone, not Basic as well
+    memset(sClient.userPassword, 0, sizeof(sClient.userPassword));
+    snprintf(sClient.authHeader, sizeof(sClient.authHeader), "Authorization: %s", token);
+    memset(token, 0, sizeof(token));
+    snprintf(body, sizeof(body), "{\"query\":\"%s\",\"variables\":{\"acc\":\"%s\"}}", kReadingsQuery, account);
+    sRunRequests++;
+    archive_count_request(GE_SERVICE_OCTOPUS);
+    ok = http_request(&sClient, OCTO_GRAPHQL, body, true, &response);
+
+    if (ok && response.status == 200) {
+        fetch_bills(account);   // notes §12: same token
+    }
+    memset(sClient.authHeader, 0, sizeof(sClient.authHeader));
+    memcpy(sClient.userPassword, saved, sizeof(saved));
+    memset(saved, 0, sizeof(saved));
+
+    if (  !ok || response.status != 200 || strstr(response.body, "\"errors\"") != NULL
+       || strstr(response.body, "\"edges\"") == NULL) {
+        char message[200] = "";
+
+        if (ok) {
+            archive_json_text(response.body, "$.errors[0].message", message, sizeof(message));
+        }
+        report("Octopus: the meter readings were refused (HTTP %ld) %s", ok ? response.status : 0L, message);
+        http_response_free(&response);
+        return eOctoFailed;
+    }
+    archive_store_page(OCTO_KIND_READINGS, "-", "-", 1, response.body);
+
+    if (strstr(response.body, "\"hasNextPage\":true") != NULL) {
+        report("Octopus: a meter has more than 100 readings; the oldest are not fetched");
+    }
+    report("Octopus: the meters' register readings, back to the start of supply");
+    http_response_free(&response);
+    return eOctoOk;
+}
+
+// notes §11: days since 1970-01-01 for a YYYY-MM-DD date, and back
+static int day_number(const char * date) {
+    int y = atoi(date);
+    int m = atoi(date + 5);
+    int d = atoi(date + 8);
+    int era;
+    int yoe;
+    int doy;
+
+    y  -= (m <= 2) ? 1 : 0;
+    era = (y >= 0 ? y : y - 399) / 400;
+    yoe = y - era * 400;
+    doy = (153 * (m + ((m > 2) ? -3 : 9)) + 2) / 5 + d - 1;
+    return era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468;
+}
+
+static void day_text(int z, char * out, size_t size) {
+    int era;
+    int doe;
+    int yoe;
+    int doy;
+    int mp;
+    int d;
+    int m;
+    int y;
+
+    z  += 719468;
+    era = (z >= 0 ? z : z - 146096) / 146097;
+    doe = z - era * 146097;
+    yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    mp  = (5 * doy + 2) / 153;
+    d   = doy - (153 * mp + 2) / 5 + 1;
+    m   = mp + ((mp < 10) ? 3 : -9);
+    y   = yoe + era * 400 + ((m <= 2) ? 1 : 0);
+    snprintf(out, size, "%04d-%02d-%02d", y, m, d);
+}
+
+typedef struct {
+    int    day;
+    double value;
+} tRead;
+
+typedef struct {
+    tRegisterHistory * out;
+    int                kind;
+    double             factor;
+    tRead              reads[REG_MAX_READS];
+    int                count;
+} tRegContext;
+
+static void on_reg_edge(const char * element, void * context) {
+    tRegContext * c     = context;
+    char          text[40];
+    char          path[48];
+    double        value = 0.0;
+    int           n     = 0;
+
+    if (  c->count >= REG_MAX_READS || !archive_json_text(element, "$.node.source", text, sizeof(text))
+       || strcmp(text, "SMART_METER") != 0) {    // notes §11: the meter's own readings only
+        return;
+    }
+
+    for (int i = 0; i < 4; i++) {
+        snprintf(path, sizeof(path), "$.node.registers[%d].isQuarantined", i);
+
+        if (archive_json_int(element, path, 0) != 0) {
+            return;
+        }
+        snprintf(path, sizeof(path), "$.node.registers[%d].value", i);
+
+        if (archive_json_text(element, path, text, sizeof(text))) {
+            value += atof(text);
+            n++;
+        }
+    }
+
+    if (n > 0 && archive_json_text(element, "$.node.readAt", text, sizeof(text)) && strlen(text) >= 10) {
+        c->reads[c->count].day   = day_number(text);
+        c->reads[c->count].value = value;
+        c->count++;
+    }
+}
+
+static int read_order(const void * a, const void * b) {
+    return ((const tRead *)a)->day - ((const tRead *)b)->day;
+}
+
+static tRegisterMonth * month_slot(tRegisterHistory * out, const char * month) {
+    int i = 0;
+
+    while (i < out->count && strcmp(out->months[i].month, month) < 0) {
+        i++;
+    }
+
+    if (i < out->count && strcmp(out->months[i].month, month) == 0) {
+        return &out->months[i];
+    }
+
+    if (out->count >= OCTO_REG_MAX_MONTHS) {
+        return NULL;
+    }
+    memmove(&out->months[i + 1], &out->months[i], (size_t)(out->count - i) * sizeof(out->months[0]));
+    memset(&out->months[i], 0, sizeof(out->months[0]));
+    snprintf(out->months[i].month, sizeof(out->months[i].month), "%s", month);
+    out->count++;
+    return &out->months[i];
+}
+
+// notes §11: sorted, one a day, never going down, no interval far faster than any other; then spread by day
+static void spread_reads(tRegContext * c) {
+    tRead kept[REG_MAX_READS];
+    int   n = 0;
+
+    qsort(c->reads, (size_t)c->count, sizeof(tRead), read_order);
+
+    for (int i = 0; i < c->count; i++) {
+        if (n > 0 && c->reads[i].day == kept[n - 1].day) {
+            kept[n - 1] = c->reads[i];
+        } else if (n == 0 || c->reads[i].value >= kept[n - 1].value) {
+            kept[n++] = c->reads[i];
+        }
+    }
+
+    for (int i = 1; i < n; i++) {
+        double rate = (kept[i].value - kept[i - 1].value) / (kept[i].day - kept[i - 1].day);
+        double most = 0.0;
+
+        for (int j = 1; j < n; j++) {
+            if (j != i && kept[j].day - kept[j - 1].day >= 5) {
+                most = fmax(most, (kept[j].value - kept[j - 1].value) / (kept[j].day - kept[j - 1].day));
+            }
+        }
+
+        if (most > 0.0 && rate > 2.5 * most) {
+            memmove(&kept[i], &kept[i + 1], (size_t)(n - i - 1) * sizeof(tRead));
+            n--;
+            i--;
+        }
+    }
+
+    if (n < 2) {
+        return;
+    }
+    day_text(kept[0].day, c->out->from[c->kind], sizeof(c->out->from[0]));
+    day_text(kept[n - 1].day, c->out->to[c->kind], sizeof(c->out->to[0]));
+
+    for (int i = 1; i < n; i++) {
+        double perDay = (kept[i].value - kept[i - 1].value) / (kept[i].day - kept[i - 1].day) * c->factor;
+
+        for (int d = kept[i - 1].day; d < kept[i].day; d++) {
+            char             date[DATE_LENGTH];
+            tRegisterMonth * m;
+
+            day_text(d, date, sizeof(date));
+            date[7] = '\0';
+            m       = month_slot(c->out, date);
+
+            if (m != NULL) {
+                m->kwh[c->kind]  += perDay;
+                m->days[c->kind] += 1;
+            }
+        }
+    }
+}
+
+static void on_reg_meter(const char * element, void * context) {
+    tRegContext * c         = context;
+    char          units[16] = "";
+
+    archive_json_text(element, "$.consumptionUnits", units, sizeof(units));
+    c->factor = (c->kind == OCTO_REG_GAS && units[0] == 'm') ? GAS_M3_TO_KWH : 1.0;
+    c->count  = 0;
+    archive_json_each(element, "$.readings.edges", on_reg_edge, c);
+    spread_reads(c);
+}
+
+static void on_reg_electricity(const char * element, void * context) {
+    tRegContext * c             = context;
+    char          direction[16] = "";
+
+    archive_json_text(element, "$.direction", direction, sizeof(direction));
+    c->kind = (strcmp(direction, "EXPORT") == 0) ? OCTO_REG_EXPORT : OCTO_REG_IMPORT;
+    archive_json_each(element, "$.meters", on_reg_meter, c);
+}
+
+static void on_reg_gas(const char * element, void * context) {
+    tRegContext * c = context;
+
+    c->kind = OCTO_REG_GAS;
+    archive_json_each(element, "$.meters", on_reg_meter, c);
+}
+
+static void on_reg_property(const char * element, void * context) {
+    archive_json_each(element, "$.electricityMeterPoints", on_reg_electricity, context);
+    archive_json_each(element, "$.gasMeterPoints", on_reg_gas, context);
+}
+
+bool octo_register_history(tRegisterHistory * out) {
+    static tRegContext context;
+    sqlite3 *          db        = archive_db();
+    sqlite3_stmt *     statement = NULL;
+    bool               found     = false;
+
+    memset(out, 0, sizeof(*out));
+
+    if (db == NULL || sqlite3_prepare_v2(db, "SELECT body FROM pages WHERE kind = ?1 ORDER BY fetched_at DESC LIMIT 1",
+                                         -1, &statement, NULL) != SQLITE_OK) {
+        return false;
+    }
+    sqlite3_bind_text(statement, 1, OCTO_KIND_READINGS, -1, SQLITE_STATIC);
+
+    if (sqlite3_step(statement) == SQLITE_ROW && sqlite3_column_text(statement, 0) != NULL) {
+        memset(&context, 0, sizeof(context));
+        context.out = out;
+        archive_json_each((const char *)sqlite3_column_text(statement, 0), "$.data.account.properties", on_reg_property,
+                          &context);
+        found       = (out->count > 0);
+    }
+    sqlite3_finalize(statement);
+    return found;
+}
+
+// ---- the bills' kWh into calendar months (notes §12) ----
+
+typedef struct {
+    int    kind;
+    char   posted[DATE_LENGTH];
+    int    first;   // day numbers, both ends billed
+    int    last;
+    double kwh;
+} tCharge;
+
+typedef struct {
+    tCharge charges[BILL_MAX_CHARGES];
+    int     count;
+} tBillContext;
+
+static void on_bill_edge(const char * element, void * context) {
+    tBillContext * c         = context;
+    tCharge *      charge;
+    char           title[64] = "";
+    char           text[40]  = "";
+    char           end[40]   = "";
+
+    if (  c->count >= BILL_MAX_CHARGES || archive_json_int(element, "$.node.isReversed", 0) != 0
+       || !archive_json_text(element, "$.node.title", title, sizeof(title))
+       || !archive_json_text(element, "$.node.consumption.startDate", text, sizeof(text))
+       || !archive_json_text(element, "$.node.consumption.endDate", end, sizeof(end))
+       || strlen(text) < 10 || strlen(end) < 10) {
+        return;
+    }
+    charge        = &c->charges[c->count];
+
+    if (strcmp(title, "Gas") == 0) {
+        charge->kind = OCTO_REG_GAS;
+    } else if (strcmp(title, "Electricity") == 0) {
+        charge->kind = (archive_json_int(element, "$.node.isExport", 0) != 0) ? OCTO_REG_EXPORT : OCTO_REG_IMPORT;
+    } else {
+        return;   // public charging and the like
+    }
+    charge->first = day_number(text);
+    charge->last  = day_number(end);
+    archive_json_text(element, "$.node.postedDate", charge->posted, sizeof(charge->posted));
+    archive_json_text(element, "$.node.consumption.quantity", text, sizeof(text));
+    charge->kwh   = atof(text);
+    archive_json_text(element, "$.node.consumption.unit", text, sizeof(text));
+
+    if (text[0] == 'm' || text[0] == 'M') {
+        charge->kwh *= GAS_M3_TO_KWH;
+    }
+
+    if (charge->last >= charge->first && charge->kwh >= 0.0) {
+        c->count++;
+    }
+}
+
+static int newest_posted_first(const void * a, const void * b) {
+    return strcmp(((const tCharge *)b)->posted, ((const tCharge *)a)->posted);
+}
+
+bool octo_bill_history(tRegisterHistory * out) {
+    static tBillContext  context;
+    static unsigned char covered[OCTO_REG_KINDS][BILL_DAYS];
+    sqlite3 *            db        = archive_db();
+    sqlite3_stmt *       statement = NULL;
+    int                  first[OCTO_REG_KINDS];
+    int                  last[OCTO_REG_KINDS];
+
+    memset(out, 0, sizeof(*out));
+    memset(&context, 0, sizeof(context));
+    memset(covered, 0, sizeof(covered));
+
+    if (db == NULL || sqlite3_prepare_v2(db, "SELECT body FROM pages WHERE kind = ?1 ORDER BY page", -1, &statement,
+                                         NULL) != SQLITE_OK) {
+        return false;
+    }
+    sqlite3_bind_text(statement, 1, OCTO_KIND_BILLS, -1, SQLITE_STATIC);
+
+    while (sqlite3_step(statement) == SQLITE_ROW) {
+        if (sqlite3_column_text(statement, 0) != NULL) {
+            archive_json_each((const char *)sqlite3_column_text(statement, 0), "$.data.account.transactions.edges",
+                              on_bill_edge, &context);
+        }
+    }
+    sqlite3_finalize(statement);
+    qsort(context.charges, (size_t)context.count, sizeof(tCharge), newest_posted_first);
+
+    for (int k = 0; k < OCTO_REG_KINDS; k++) {
+        first[k] = INT_MAX;
+        last[k]  = INT_MIN;
+    }
+
+    for (int i = 0; i < context.count; i++) {   // notes §12: a later bill for the same days replaces an earlier one
+        tCharge * charge = &context.charges[i];
+        double    perDay = charge->kwh / (charge->last - charge->first + 1);
+
+        for (int d = charge->first; d <= charge->last; d++) {
+            int              slot = d - BILL_FIRST_DAY;
+            char             date[DATE_LENGTH];
+            tRegisterMonth * m;
+
+            if (slot < 0 || slot >= BILL_DAYS || covered[charge->kind][slot]) {
+                continue;
+            }
+            covered[charge->kind][slot] = 1;
+            day_text(d, date, sizeof(date));
+            date[7]                     = '\0';
+            m                           = month_slot(out, date);
+
+            if (m != NULL) {
+                m->kwh[charge->kind]  += perDay;
+                m->days[charge->kind] += 1;
+            }
+        }
+
+        first[charge->kind] = (charge->first < first[charge->kind]) ? charge->first : first[charge->kind];
+        last[charge->kind]  = (charge->last > last[charge->kind]) ? charge->last : last[charge->kind];
+    }
+
+    for (int k = 0; k < OCTO_REG_KINDS; k++) {
+        if (first[k] != INT_MAX) {
+            day_text(first[k], out->from[k], sizeof(out->from[0]));
+            day_text(last[k], out->to[k], sizeof(out->to[0]));
+        }
+    }
+
+    return out->count > 0;
+}
+
+bool octo_fetch(void) {
     static tAccount account;   // large: off the stack
     char            number[64];
 
-    if (!archive_get_meta(octo_account_meta(slot), number, sizeof(number)) || number[0] == '\0') {
+    if (!archive_get_meta(OCTO_ACCOUNT_META, number, sizeof(number)) || number[0] == '\0') {
         return false;
     }
-    snprintf(sKeyPrefix, sizeof(sKeyPrefix), "%s%s", (slot == OCTO_OLDER) ? number : "", (slot == OCTO_OLDER) ? ":" : "");
 
     if (read_account(number, &account) != eOctoOk) {
         return false;
@@ -549,7 +1010,7 @@ bool octo_fetch(int slot) {
         }
     }
 
-    if (slot == OCTO_CURRENT && fetch_baseline(&account) == eOctoStop) {
+    if (fetch_baseline(&account) == eOctoStop) {
         return true;
     }
 
@@ -559,6 +1020,9 @@ bool octo_fetch(int slot) {
         }
     }
 
+    if (!fetch_stop_requested()) {
+        fetch_register_readings(number);
+    }
     report("Octopus history is up to date.");
     return true;
 }

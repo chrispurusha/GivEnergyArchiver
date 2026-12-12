@@ -66,3 +66,8 @@ The data points come at about one a minute, some 1,450 a day, so at 300 a page a
 the first runs' allowance went on that. The default is now 1,500, one request a day. The docs give only a default
 (15) and no maximum, so if the first page of a run is refused at more than 300 the run drops to 300. A day held
 part way is fetched again from page 1 (its old pages deleted), since its pages may have been cut at another size.
+
+## 10. Waits that end on Stop (2026-12-12)
+
+The waits after a 429 or 503 (GivEnergy, Octopus, MyEnergi) sleep in 0.2 s steps through `fetch_sleep()`, so Stop
+or quitting the app ends them at once rather than after a minute or more.

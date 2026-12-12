@@ -121,7 +121,7 @@ static tMeResult get(const char * path, tHttpResponse * response) {
         if (response->status == 429 || response->status == 503) {
             http_response_free(response);
             report("MyEnergi is busy; waiting a minute.");
-            sleep(60);
+            fetch_sleep(60);
             continue;
         }
 

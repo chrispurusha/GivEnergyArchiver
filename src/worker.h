@@ -21,6 +21,9 @@
 #ifndef __WORKER_H__
 #define __WORKER_H__
 
+#define WORKER_DAY_READINGS    4   // notes §14: no half hours, but between two monthly meter readings
+#define WORKER_DAY_BILLS       5   // notes §14: no half hours or readings, but billed
+
 #include <stdbool.h>
 
 #include "analysis.h"
@@ -42,6 +45,7 @@ typedef enum {
 typedef struct {
     bool            busy;
     bool            haveToken;          // a token is in the Keychain (or the environment)
+    int             keychainError;      // 0, or why the Keychain could not be read (token.c notes §8)
     char            serial[64];
     char            commissioned[11];
     char            coverageFrom[11];   // the first day of `coverage`
@@ -51,8 +55,6 @@ typedef struct {
     tArchiveSummary points;
     char            octoAccount[24];    // "" until Octopus is set up
     bool            haveOctoKey;
-    char            octoOlder[24];      // an account from before a change (octoFetch.c notes §7), "" if none
-    bool            haveOctoOlderKey;
     tArchiveSummary octoImport;         // months, every import meter together
     tArchiveSummary octoExport;
     tArchiveSummary octoRates;
@@ -63,7 +65,7 @@ typedef struct {
     tArchiveSummary meDays;             // UTC days of the zappi's per-minute history
     int             meRequestsToday;
     int             coverageDays;
-    unsigned char   coverage[eSourceCount][WORKER_MAX_DAYS]; // by source (notes §10)
+    unsigned char   coverage[eSourceCount][WORKER_MAX_DAYS]; // by source (notes §10): a tDayState, or below
     bool            analysing;
     bool            analysed;                                // the first analysis since launch is done (notes §12)
     tAnalysis       analysis;                                // rebuilt at start, after each fetch and import (notes §6)
@@ -86,9 +88,6 @@ typedef struct {
     char octoKey[256];
     bool octoKeyTyped;
     char octoAccount[24];
-    char octoOlderKey[256];             // the same three for the older account
-    bool octoOlderKeyTyped;
-    char octoOlderAccount[24];
     char meKey[256];
     bool meKeyTyped;
     char meHub[24];

@@ -56,8 +56,6 @@ ACTION(action_givenergy_page, open_url("https://givenergy.cloud/account-settings
 ACTION(action_setup_octopus, app_setup_octopus())
 ACTION(action_forget_octopus, app_forget_octopus())
 ACTION(action_octopus_page, open_url("https://octopus.energy/dashboard/new/accounts/personal-details/api-access"))
-ACTION(action_setup_octo_older, app_setup_octopus_older())
-ACTION(action_forget_octo_older, app_forget_octopus_older())
 ACTION(action_toggle_ids, app_toggle_identifiers())
 ACTION(action_setup_myenergi, app_setup_myenergi())
 ACTION(action_forget_myenergi, app_forget_myenergi())
@@ -103,11 +101,9 @@ static void open_givenergy_menu(tCoord anchor) {
 
 static void open_octopus_menu(tCoord anchor) {
     static tMenuItem items[] = {
-        MENU_ITEM("Set Up...",                   action_setup_octopus),
-        MENU_ITEM("Forget Key...",               action_forget_octopus),
-        MENU_ITEM("Set Up Older Account...",     action_setup_octo_older),
-        MENU_ITEM("Forget Older Account Key...", action_forget_octo_older),
-        MENU_ITEM("Open API Access Page",        action_octopus_page),
+        MENU_ITEM("Set Up...",            action_setup_octopus),
+        MENU_ITEM("Forget Key...",        action_forget_octopus),
+        MENU_ITEM("Open API Access Page", action_octopus_page),
         MENU_END,
     };
 

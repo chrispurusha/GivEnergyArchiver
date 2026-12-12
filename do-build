@@ -49,7 +49,14 @@ if [[ $built -ne 1 || ! -d $app ]]; then
     exit 1
 fi
 
-codesign --force --sign - "$app" 2>/dev/null || print -u2 "warning: ad-hoc signing failed for $app"
+# Keychain: macOS gives each ad-hoc build its own identity and here refuses it the keys saved by the last one
+# (error -67671, no prompt); unsigned code can read them. So on Intel, where unsigned apps run, leave it unsigned.
+# Apple Silicon needs a signature to run at all. See Docs/code-notes/token.c.md §9.
+if [[ $(uname -m) == x86_64 && -z $GIVENERGYARCHIVER_SIGN ]]; then
+    codesign --remove-signature "$app" 2>/dev/null || print -u2 "warning: could not remove the signature from $app"
+else
+    codesign --force --sign - "$app" 2>/dev/null || print -u2 "warning: ad-hoc signing failed for $app"
+fi
 print "Built: $app  ($(lipo -archs "$app/Contents/MacOS/$APP_NAME"))"
 
 if [[ $INSTALL -eq 1 ]]; then

@@ -26,6 +26,7 @@
 #include "prefs.h"
 #include "archive.h"
 #include "ciFetch.h"
+#include "fuelFetch.h"
 #include "geDefs.h"
 #include "fetch.h"
 #include "geApi.h"
@@ -123,8 +124,8 @@ static bool run_octopus(const char * typedKey) {
 
     if (typed) {
         snprintf(key, sizeof(key), "%s", typedKey);
-        octopus_key_save(OCTO_CURRENT, key); // saved as entered, before any request
-    } else if (octopus_key_lookup(OCTO_CURRENT, key, sizeof(key)) == eTokenNone) {
+        octopus_key_save(key);               // saved as entered, before any request
+    } else if (octopus_key_lookup(key, sizeof(key)) == eTokenNone) {
         return true;                         // not set up: nothing to do
     }
 
@@ -132,18 +133,10 @@ static bool run_octopus(const char * typedKey) {
         memset(key, 0, sizeof(key));
         return false;
     }
-    octo_fetch(OCTO_CURRENT);
+    octo_fetch();
 
     if (octo_key_refused()) {
         fprintf(stderr, "Octopus refused the key: check it, or run octopus-setup again\n");
-    }
-
-    if (!typed && octopus_key_lookup(OCTO_OLDER, key, sizeof(key)) != eTokenNone) {   // notes §4
-        octo_shutdown();
-
-        if (octo_init(key)) {
-            octo_fetch(OCTO_OLDER);
-        }
     }
     memset(key, 0, sizeof(key));
     printf("Octopus: %ld request%s made\n", octo_request_count(), (octo_request_count() == 1) ? "" : "s");
@@ -250,7 +243,7 @@ int main(int argc, char ** argv) {
     }
 
     if (strcmp(command, "forget-octopus") == 0) {
-        ok = octopus_key_forget(OCTO_CURRENT);
+        ok = octopus_key_forget();
         printf(ok ? "The saved Octopus key is gone.\n" : "Could not remove the key from the Keychain.\n");
         return ok ? 0 : 1;
     }
@@ -283,6 +276,7 @@ int main(int argc, char ** argv) {
         ok = run_octopus(NULL) && ok;
         ok = run_myenergi() && ok;
         ci_fetch();   // public; needs the Octopus region
+        fuel_fetch(); // public; at most weekly
     } else if (strcmp(command, "octopus-setup") == 0) {
         ok = octopus_setup();
     } else {

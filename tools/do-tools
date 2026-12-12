@@ -10,7 +10,7 @@ export SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
 VERSION="$(git describe --tags --always --dirty 2>/dev/null || print 'development build')"
 clang -std=c17 -O2 -g -Wall -Wextra -Wno-unused-parameter -arch arm64 -arch x86_64 -mmacosx-version-min=12.0 \
     -DGE_VERSION="\"$VERSION\"" -Isrc -I"$SL/src" \
-    tools/givarchiver.c src/archive.c src/fetch.c src/geApi.c src/http.c src/octoFetch.c src/meFetch.c src/ciFetch.c src/dates.c src/token.c src/paths.c src/report.c \
+    tools/givarchiver.c src/archive.c src/fetch.c src/geApi.c src/http.c src/octoFetch.c src/meFetch.c src/ciFetch.c src/fuelFetch.c src/dates.c src/token.c src/paths.c src/report.c \
     -Wl,-dead_strip "$SL/build/libSynthLib.a" -lcurl -lsqlite3 -lc++ \
     -framework CoreFoundation -framework Security -o build/givarchiver
 codesign --force --sign - build/givarchiver 2>/dev/null || true

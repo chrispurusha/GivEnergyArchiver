@@ -27,3 +27,9 @@ user:password Digest rather than Basic.
 Set once any request with the client's credentials gets a 401 or 403: the key is wrong or has been revoked. The
 worker and the tool report it, naming the Forget... item that clears the key (`worker.c` notes §9). Keys are
 saved as entered, so this is how a mistyped one comes to light.
+
+## 5. Cancelling a transfer (2026-12-12)
+
+The worker sets `http_set_cancel(fetch_stop_requested)`; curl's progress callback asks it several times a second
+and aborts the transfer when it says true, so a slow request no longer holds up Stop or quitting for up to the
+120 s timeout. The request then fails as any network error does, and the caller stops because Stop was asked.

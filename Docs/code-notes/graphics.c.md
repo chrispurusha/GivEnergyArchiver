@@ -81,21 +81,25 @@ says so instead of showing a cost.
 The CAR heading says where its figures come from: the zappi, the estimate, or both. Estimated sessions are dimmed
 and marked "est.".
 
+The chart of kWh by month runs from the first month with any car data (the zappi's records or GivEnergy's detail)
+to now, not the last 24 months, with the axis in round steps (10, 20, 50, 100...) up to the busiest month; when the
+months are too narrow to label each, only the quarters and each January's year are labelled (2026-12-12).
+
 ## 11. MyEnergi
 
 A third section like the others: Set Up... asks for the hub serial (digits only, as it is the login's user name)
 and the API key (`misc.mm` notes §2), and starts a MyEnergi-only fetch. Its line shows the zappi and the days of
 minute-by-minute history held.
 
-## 12. The older Octopus account
+## 12. The older Octopus account (removed 2026-12-12)
 
-Octopus > Set Up Older Account... takes a second account number and key (`octoFetch.c` notes §7) and fetches it
-alone; after that Fetch History reads both. The Octopus status line names it when it is set up.
+The Set Up Older Account... and Forget Older Account Key... items are gone with the feature (`octoFetch.c` notes
+§7).
 
 ## 13. Hiding identifiers
 
 View > Hide Identifiers (remembered in the prefs as `hideIdentifiers`) replaces, in every string the window draws,
-the inverter serial, both Octopus account numbers, the hub and zappi serials, and the home folder (in the log's
+the inverter serial, the Octopus account number, the hub and zappi serials, and the home folder (in the log's
 archive path) with Xs of the same length. Done in `text()`, the one place the window draws text, so a new line
 cannot forget it. Meant for screenshots; the archive and the exports are unchanged.
 
@@ -121,3 +125,47 @@ The analysis takes up to half a minute over a few years of half hours, and runs 
 has finished once (`analysed` in the snapshot), SAVINGS, MONTHS, CAR and SCENARIOS say the archive is being read
 rather than "nothing to analyse yet", which looked as if the archive were empty.
 
+## 16. GE/meter in MONTHS (2026-12-12)
+
+The last column of MONTHS is GivEnergy's grid import against the meter's for the month, as a signed percentage
+(`analysis.c` notes §12), orange when the month is more than 5% off or any whole day more than 10%. Blank where the
+two do not overlap. The other columns were drawn closer together to make room.
+
+## 17. MONTHS scrolls (2026-12-12)
+
+MONTHS lists every month, newest first, as many as the window holds; the wheel or trackpad scrolls the rest into
+view (scrolling up shows newer months). The offset is clamped each frame to the months held, and a line above the
+footnote says which months are showing.
+
+## 18. The window where it was left (2026-12-12)
+
+SynthLib saves the window's position and width (the aspect ratio is locked, so the width is enough) whenever they
+change; `init_graphics()` now reads them back with `synthlib_load_window_and_dial_mode()` after setting the default
+half size, which stands only until the first move or resize.
+
+## 19. Monthly readings in their own colour (2026-12-12)
+
+Teal marks figures from the meters' monthly readings rather than half hours. In MONTHS a month's import, export or
+gas comes from the readings when the half hours cover less than 90% of it and the readings span it, and is drawn
+teal; a new Gas kWh column shows the half hours' gas otherwise. Energy and standing are left empty for a month with
+no half hours. On DATA the Octopus bar is teal on days between two import readings with no half hours
+(`worker.c` notes §14), with a "monthly readings" key. `GE_SCROLL=<rows>` opens MONTHS scrolled, for a picture
+(§1).
+
+## 20. The combined saving (2026-12-12)
+
+SCENARIOS says in one line what solar, battery and EV save together against the baseline, and what that is made
+of: the solar and battery's saving, the EV's (petrol for the same miles against what the charging cost), and the
+rest, which is what they save at once beyond the two alone, together with the difference between the owner's tariff
+for gas and the plain one. Lilac in MONTHS and on the DATA bar marks the bills (§19).
+
+## 21. CAR's sessions scroll (2026-12-12)
+
+The analysis keeps every charging session (up to 2,500), not just the newest 400, and CAR's two-column list scrolls
+with the wheel, two sessions a step, with a "Sessions a to b of n" line. The twelve-month summary still counts only
+the last year's. `GE_SCROLL` scrolls this list too, for a picture.
+
+## 22. Payback line (2026-12-12)
+
+SCENARIOS' payback line gives the system's cost, yearly saving and years, then each part's years where its cost
+is set (`scenarios.c` notes §7). Settings has the three costs and the whole-install figure.

@@ -31,8 +31,9 @@ macOS's own libcurl, SQLite and Security (Keychain).
 | `fetch.c` | GivEnergy's newest-first walk through the history, stopping at its daily limit |
 | `analysis.c` | Half hours from the raw pages; what was paid vs no battery vs no system; CSV |
 | `meFetch.c` | MyEnergi: the hub's server, the zappi, its per-minute history by UTC day |
-| `octoFetch.c` | Octopus: account, tariff rates and half-hourly meter readings (electricity and gas), by month; Flexible Octopus for the baseline |
+| `octoFetch.c` | Octopus: account, tariff rates and half-hourly meter readings (electricity and gas), by month; monthly register readings (GraphQL); Flexible Octopus for the baseline |
 | `ciFetch.c` | The grid's regional carbon intensity (National Grid ESO), by month |
+| `fuelFetch.c` | UK weekly pump prices (DESNZ, via GOV.UK), for the EV's petrol comparison |
 | `scenarios.c` | The household case study: each measure alone and together, payback, emissions |
 | `http.c`, `geApi.c` | HTTPS (libcurl), and the GivEnergy client on it |
 | `dates.c` | Local dates and month arithmetic |
@@ -42,7 +43,7 @@ macOS's own libcurl, SQLite and Security (Keychain).
 
 ## Hard rules
 
-- **The credentials never enter the repo.** The owner types the GivEnergy token and the Octopus (current and older account) and MyEnergi keys
+- **The credentials never enter the repo.** The owner types the GivEnergy token and the Octopus and MyEnergi keys
   into the app; all are kept together in one login Keychain item (`$GIVENERGY_TOKEN`, `$OCTOPUS_API_KEY`, `$MYENERGI_API_KEY`
   override). Never print it, log it, put it in a URL, a command line, the prefs
   or the archive, and never type it into anything yourself. See `Docs/code-notes/token.c.md`.

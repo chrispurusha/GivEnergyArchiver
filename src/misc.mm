@@ -112,16 +112,7 @@ static bool account_key_dialog(NSString * title, NSString * info, NSString * acc
     return ok;
 }
 
-bool ask_octopus_dialog(bool older, char * account, size_t accountSize, char * key, size_t keySize) {
-    if (older) {
-        return account_key_dialog(@"Octopus Energy: Older Account",
-                                  @"An Octopus account from before a change (a new account number, or another login), "
-                                  @"with the API key that belongs to it, for readings the current account does not "
-                                  @"give.\n\nThe key is kept in your login Keychain - nowhere else.",
-                                  @"Older account number (A-XXXXXXXX)",
-                                  @"Its API key",
-                                  account, accountSize, key, keySize);
-    }
+bool ask_octopus_dialog(char * account, size_t accountSize, char * key, size_t keySize) {
     return account_key_dialog(@"Octopus Energy",
                               @"Your account number and API key let GivEnergyArchiver read your smart meter's half-hourly "
                               @"readings and your tariff history.\n\nThe key is kept in your login "

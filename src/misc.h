@@ -33,7 +33,7 @@ void setup_main_menu(void);
 // A native dialog with a secure field (no echo, no copy out); false when cancelled or left empty.
 bool ask_token_dialog(char * out, size_t outSize);
 // Account number (plain, prefilled with `account` if set) and API key (secure); false when cancelled or incomplete.
-bool ask_octopus_dialog(bool older, char * account, size_t accountSize, char * key, size_t keySize);
+bool ask_octopus_dialog(char * account, size_t accountSize, char * key, size_t keySize);
 // The hub serial (plain) and API key (secure) for MyEnergi; as above.
 bool ask_myenergi_dialog(char * hub, size_t hubSize, char * key, size_t keySize);
 // The case study's figures, each a number (scenarios.h); false when cancelled. Fields left unchanged keep their value.

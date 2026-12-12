@@ -34,17 +34,41 @@ of it. It can read the account's address, meters and every reading, so it is tre
 A third Keychain item, account `myenergi-api-key`, with `$MYENERGI_API_KEY` in front of it. Its user name, the hub
 serial, is not secret and is kept in the archive's meta, like the Octopus account number.
 
-## 5. The older Octopus account's key
+## 5. The older Octopus account's key (removed 2026-12-12)
 
-A second Octopus Keychain item, `octopus-api-key-older`, for an account from before a change (`octoFetch.c` notes
-§7). `$OCTOPUS_API_KEY` stands in for the current account's key only.
+Taken out with the feature (`octoFetch.c` notes §7). An `octopus-older` line left in the Keychain item is not read,
+and goes at the next save, which writes only the fields it knows.
 
 ## 6. One Keychain item for every key (2026-12-12)
 
 Every key is kept in one generic password, service `GivEnergyArchiver`, account `credentials`, as `field=value`
-lines (`givenergy`, `octopus`, `octopus-older`, `myenergi`). The reason is the build's signature: without a paid
+lines (`givenergy`, `octopus`, `myenergi`). The reason is the build's signature: without a paid
 developer account each build is signed ad hoc, macOS grants "Always Allow" to the exact build, and so each new
 build asked once per item. With one item it asks once. `credentials_lookup()` reads them all in one call, for the
 places that want several (the snapshot's "in Keychain" flags, a fetch). Saving or forgetting one key rewrites the
 item; forgetting the last deletes it. The environment variables still stand in for a key, and when one does the
 Keychain is not read for it.
+
+## 7. A failed read never becomes a save (2026-12-12)
+
+Saving one key reads the bundle, changes that field and writes the bundle back over the old item. Until this date a
+read that failed for any reason (access denied to a new ad-hoc build, a prompt dismissed, the login Keychain
+locked) looked like an empty bundle, so the save wrote back only the one key and the owner's Octopus and MyEnergi
+keys were lost. Now only `errSecItemNotFound` counts as "no keys yet"; any other failure saves nothing, keeps the
+item as it is, and says so in the log.
+
+## 8. An unreadable Keychain is not "no keys" (2026-12-12)
+
+Each ad-hoc signed build is new to macOS, which asks before it lets it read the item; a missed or refused prompt
+fails the read. `credentials_lookup()` now reports that as `keychainError` instead of returning no keys: the window
+shows "Keychain unreadable" in place of "not set", and Fetch History says the keys are not lost and how to let the
+app read them, rather than asking for the GivEnergy token again (which looked as if the keys had been forgotten).
+
+## 9. Unsigned on Intel (2026-12-12)
+
+On the owner's Intel Mac every new ad-hoc signed build got error -67671 (`errSecInternalError`) reading the item
+the previous build had saved, with no prompt to allow it: the same small program reading the item worked unsigned
+and failed once signed ad-hoc. Each build has its own code hash, and macOS refused the new one outright. This was
+behind "the token is not stored" and the keys seeming to be forgotten after a build. `do-build` therefore leaves
+the app unsigned on Intel (`GIVENERGYARCHIVER_SIGN=1` signs it anyway); Apple Silicon must run signed code, so it
+still signs there, and the problem may show there too. A stable signing identity would be the general fix.

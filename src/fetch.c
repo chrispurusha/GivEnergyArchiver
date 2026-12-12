@@ -89,7 +89,7 @@ static tCallResult call(const char * path, const char * body, tGeResponse * resp
                 return eCallStop;
             }
             report("Rate limited; waiting %ld s", wait);
-            sleep((unsigned)wait);
+            fetch_sleep((unsigned)wait);
             continue;
         }
 
@@ -351,6 +351,13 @@ void fetch_request_stop(void) {
 
 bool fetch_stop_requested(void) {
     return sStopAsked;
+}
+
+// notes §10: a wait that ends early when a stop is asked
+void fetch_sleep(unsigned seconds) {
+    for (unsigned i = 0; i < seconds * 5u && !sStopAsked; i++) {
+        usleep(200000);
+    }
 }
 
 void fetch_clear_stop(void) {

@@ -6,18 +6,17 @@ One line per item. Plan and reasoning are in `design.md`.
 
 - First fetch with gas and carbon: check the gas walk (m3 or kWh, `analysis.c` notes §10), gas rates, Flexible Octopus for the region, carbon intensity back to the oldest month
 - Case Study Settings: type in the household's figures (install cost, miles a year, petrol price, mpg); solar farm terms if known
+- MONTHS GE/meter: watch it as GivEnergy's history fills in; an orange month means a day to look at
 - SCENARIOS: check each scenario against a known bill once a full year of GivEnergy detail is held
-- The older Octopus account's gas, if it had one: its readings fill the years before December 2024
 
 - Install the current build (hide identifiers, MyEnergi history floor); the installed one predates them
 - MyEnergi: check the walk now stops at 2023-08-23 after three refused runs, and says so
-- CAR chart: span every month with car data (back to 2023-08) and scale the y axis to the largest month (nice steps)
 - Check View > Hide Identifiers masks every serial and account number, the log included
 - Check energy flows now work with `YYYY-MM-DD hh:mm` times; if still refused, read GivEnergy's message in the log
 - Check `data-points` accepts `pageSize` 1500 (one request a day); falls back to 300 if not
 - Note the logged `X-RateLimit-*` headers; the daily cap was hit at 336 requests on 2026-12-12
 - Check the new day/night rate fetch for the Intelligent Octopus Go tariffs on a real run
-- Older Octopus account: check its readings fill 2022-2024, and that overlapping months are not doubled
+- Bills fill the readings' 2024 import gap; compare with GivEnergy's import once its history reaches 2024
 - First MyEnergi run: login works, which server, how far back the zappi's history goes, whether 2 s between requests is enough
 - Check the zappi's grid/solar split against the CAR tab's estimate for the same nights
 - Check Export Archive / Import Archive between two Macs; Export CSV opens cleanly in Numbers/Excel

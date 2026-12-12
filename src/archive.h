@@ -36,6 +36,7 @@ void archive_close(void);
 // Settings kept in the archive itself, such as the inverter serial found by `discover`.
 bool archive_set_meta(const char * key, const char * value);
 bool archive_get_meta(const char * key, char * out, int outSize);
+bool archive_get_page_time(const char * kind, char * out, int outSize);
 
 // One API response, stored whole. `kind` names the endpoint ("data-points", "energy-flows", ...).
 bool archive_store_page(const char * kind, const char * serial, const char * date, int page, const char * body);

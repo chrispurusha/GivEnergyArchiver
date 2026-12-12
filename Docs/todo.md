@@ -4,6 +4,11 @@ One line per item. Plan and reasoning are in `design.md`.
 
 ## Now
 
+- First fetch with gas and carbon: check the gas walk (m3 or kWh, `analysis.c` notes §10), gas rates, Flexible Octopus for the region, carbon intensity back to the oldest month
+- Case Study Settings: type in the household's figures (install cost, miles a year, petrol price, mpg); solar farm terms if known
+- SCENARIOS: check each scenario against a known bill once a full year of GivEnergy detail is held
+- The older Octopus account's gas, if it had one: its readings fill the years before December 2024
+
 - Install the current build (hide identifiers, MyEnergi history floor); the installed one predates them
 - MyEnergi: check the walk now stops at 2023-08-23 after three refused runs, and says so
 - CAR chart: span every month with car data (back to 2023-08) and scale the y axis to the largest month (nice steps)
@@ -22,11 +27,7 @@ One line per item. Plan and reasoning are in `design.md`.
 
 ## Next
 
-- Case study (design §10): gas readings and tariffs from Octopus (m3 to kWh)
-- Case study: carbon intensity source (National Grid ESO, regional half-hourly)
-- Case study: settings for install cost, petrol price and mpg, heat pump COP, solar farm share
-- Case study: baseline at a plain tariff (price cap), with and without standing charges
-- Case study: scenarios alone and combined, emissions, payback, self-sufficiency; SCENARIOS tab and CSV
+- Case study: heat pump sized from the house (radiators, rooms) rather than the gas alone; the heat pump using solar
 - Pound sign: Latin-1 in SynthLib's glyph atlas (affects every project), then GBP -> £
 - Intelligent Octopus dispatches (GraphQL completedDispatches) so day-time smart charging is priced at the night rate
 - Savings: battery cycles and round-trip loss, self-consumption, payback so far

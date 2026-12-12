@@ -44,6 +44,7 @@ typedef struct {
     char mpan[24];
     char serial[40];
     bool isExport;
+    bool isGas;               // notes §8: an MPRN, not an MPAN
     char from[DATE_LENGTH];   // the meter point's earliest agreement, the floor of its walk
 } tMeter;
 
@@ -60,6 +61,7 @@ typedef struct {
     int        agreementCount;
     char       pointMpan[24];
     bool       pointExport;
+    bool       pointGas;
     char       pointFrom[DATE_LENGTH];
 } tAccount;
 
@@ -87,12 +89,8 @@ void octo_shutdown(void) {
     http_client_shutdown(&sClient);
 }
 
-void octo_on_accepted(void ( *callback )(void)) {
-    sClient.onAccepted = callback;
-}
-
-bool octo_key_accepted(void) {
-    return sClient.accepted;
+bool octo_key_refused(void) {
+    return sClient.refused;
 }
 
 long octo_request_count(void) {
@@ -188,6 +186,7 @@ static void on_meter(const char * element, void * context) {
             snprintf(meter->mpan, sizeof(meter->mpan), "%s", account->pointMpan);
             snprintf(meter->from, sizeof(meter->from), "%s", account->pointFrom);
             meter->isExport = account->pointExport;
+            meter->isGas    = account->pointGas;
             account->meterCount++;
         }
     }
@@ -218,8 +217,12 @@ static void on_meter_point(const char * element, void * context) {
     tAccount * account = context;
     int        before  = account->meterCount;
 
-    archive_json_text(element, "$.mpan", account->pointMpan, sizeof(account->pointMpan));
-    account->pointExport  = (archive_json_int(element, "$.is_export", 0) != 0);
+    if (account->pointGas) {
+        archive_json_text(element, "$.mprn", account->pointMpan, sizeof(account->pointMpan));
+    } else {
+        archive_json_text(element, "$.mpan", account->pointMpan, sizeof(account->pointMpan));
+    }
+    account->pointExport  = !account->pointGas && (archive_json_int(element, "$.is_export", 0) != 0);
     account->pointFrom[0] = '\0';
     archive_json_each(element, "$.agreements", on_agreement, account);
     archive_json_each(element, "$.meters", on_meter, account);
@@ -230,7 +233,13 @@ static void on_meter_point(const char * element, void * context) {
 }
 
 static void on_property(const char * element, void * context) {
+    tAccount * account = context;
+
+    account->pointGas = false;
     archive_json_each(element, "$.electricity_meter_points", on_meter_point, context);
+    account->pointGas = true;   // notes §8
+    archive_json_each(element, "$.gas_meter_points", on_meter_point, context);
+    account->pointGas = false;
 }
 
 static tOctoResult read_account(const char * number, tAccount * account) {
@@ -238,6 +247,7 @@ static tOctoResult read_account(const char * number, tAccount * account) {
     tHttpResponse response;
     tOctoResult   result;
     int           exports = 0;
+    int           gas     = 0;
 
     snprintf(path, sizeof(path), "/accounts/%s/", number);
     result = get(path, true, &response);
@@ -252,10 +262,11 @@ static tOctoResult read_account(const char * number, tAccount * account) {
 
     for (int i = 0; i < account->meterCount; i++) {
         exports += account->meters[i].isExport ? 1 : 0;
+        gas     += account->meters[i].isGas ? 1 : 0;
     }
 
-    report("Octopus: %d import meter%s, %d export, %d tariff period%s", account->meterCount - exports,
-           (account->meterCount - exports == 1) ? "" : "s", exports, account->agreementCount,
+    report("Octopus: %d import meter%s, %d export, %d gas, %d tariff period%s", account->meterCount - exports - gas,
+           (account->meterCount - exports - gas == 1) ? "" : "s", exports, gas, account->agreementCount,
            (account->agreementCount == 1) ? "" : "s");
     return eOctoOk;
 }
@@ -315,7 +326,8 @@ static tOctoResult fetch_pages(const char * first, bool withKey, const char * ki
 }
 
 static tOctoResult walk_meter(const tMeter * meter) {
-    const char * kind     = meter->isExport ? OCTO_KIND_EXPORT : OCTO_KIND_IMPORT;
+    const char * kind     = meter->isGas ? OCTO_KIND_GAS : meter->isExport ? OCTO_KIND_EXPORT : OCTO_KIND_IMPORT;
+    const char * what     = meter->isGas ? "gas" : meter->isExport ? "export" : "import";
     char         key[80];
     char         month[DATE_LENGTH];
     char         today[DATE_LENGTH];
@@ -356,8 +368,8 @@ static tOctoResult walk_meter(const tMeter * meter) {
 
             month_bounds(month, from, to);
             snprintf(path, sizeof(path),
-                     "/electricity-meter-points/%s/meters/%s/consumption/?period_from=%s&period_to=%s&page_size=%d&order_by=period",
-                     meter->mpan, meter->serial, from, to, OCTO_PAGE_SIZE);
+                     "/%s-meter-points/%s/meters/%s/consumption/?period_from=%s&period_to=%s&page_size=%d&order_by=period",
+                     meter->isGas ? "gas" : "electricity", meter->mpan, meter->serial, from, to, OCTO_PAGE_SIZE);
             result = fetch_pages(path, true, kind, key, month, &count);
 
             if (result == eOctoStop) {
@@ -369,7 +381,7 @@ static tOctoResult walk_meter(const tMeter * meter) {
 
                 archive_set_day_state(kind, key, month, empty ? eDayEmpty : month_over(month) ? eDayComplete : eDayPartial,
                                       1);
-                report("Octopus %s %s: %ld half hours", meter->isExport ? "export" : "import", month, (count < 0) ? 0 : count);
+                report("Octopus %s %s: %ld half hours", what, month, (count < 0) ? 0 : count);
                 emptyRun = empty ? emptyRun + 1 : 0;
                 seenData = seenData || !empty;
             }
@@ -398,16 +410,18 @@ static tOctoResult walk_rates(const tAgreement * agreement) {   // notes §3
     static const char * kSingle[] = {
         "standard-unit-rates", "day-unit-rates", "night-unit-rates", "standing-charges",
         NULL
-    };                                        // notes §6: day and night only where the standard list is empty
+    };                                                                                 // notes §6: day and night only where the standard list is empty
     static const char * kDual[]   = {"day-unit-rates", "night-unit-rates", "standing-charges", NULL};
-    const char **       units     = (strncmp(agreement->tariff, "E-2R-", 5) == 0) ? kDual : kSingle;
+    static const char * kGas[]    = {"standard-unit-rates", "standing-charges", NULL}; // notes §8
+    bool                gas       = (agreement->tariff[0] == 'G');
+    const char **       units     = gas ? kGas : (strncmp(agreement->tariff, "E-2R-", 5) == 0) ? kDual : kSingle;
     char                product[64];
     char                first[DATE_LENGTH];
     char                last[DATE_LENGTH];
     char                today[DATE_LENGTH];
 
-    if (agreement->tariff[0] != 'E' || !product_of(agreement->tariff, product, sizeof(product))) {
-        return eOctoOk;   // gas, or a code of a shape not known
+    if ((agreement->tariff[0] != 'E' && !gas) || !product_of(agreement->tariff, product, sizeof(product))) {
+        return eOctoOk;   // a code of a shape not known
     }
     today_local(today);
     snprintf(first, sizeof(first), "%.7s", agreement->from);
@@ -443,8 +457,8 @@ static tOctoResult walk_rates(const tAgreement * agreement) {   // notes §3
                 tOctoResult result;
 
                 month_bounds(month, from, to);
-                snprintf(path, sizeof(path), "/products/%s/electricity-tariffs/%s/%s/?period_from=%s&period_to=%s&page_size=%d",
-                         product, agreement->tariff, units[u], from, to, OCTO_RATES_PAGE_SIZE);
+                snprintf(path, sizeof(path), "/products/%s/%s-tariffs/%s/%s/?period_from=%s&period_to=%s&page_size=%d",
+                         product, gas ? "gas" : "electricity", agreement->tariff, units[u], from, to, OCTO_RATES_PAGE_SIZE);
                 result = fetch_pages(path, false, OCTO_KIND_RATES, key, month, &count);   // public: no key sent
 
                 if (result == eOctoStop) {
@@ -464,6 +478,51 @@ static tOctoResult walk_rates(const tAgreement * agreement) {   // notes §3
         }
     }
 
+    return eOctoOk;
+}
+
+// notes §9: Flexible Octopus, the plain variable tariff, for the case study's baseline; public, every run
+static tOctoResult fetch_baseline(const tAccount * account) {
+    static const char * kLists[] = {
+        "E/standard-unit-rates", "E/standing-charges", "G/standard-unit-rates", "G/standing-charges",
+        NULL
+    };
+    char                region   = '\0';
+    char                text[2]  = "";
+
+    for (int i = 0; i < account->agreementCount && region == '\0'; i++) {
+        const char * tariff = account->agreements[i].tariff;
+        size_t       length = strlen(tariff);
+
+        if (tariff[0] == 'E' && length > 2 && tariff[length - 2] == '-') {
+            region = tariff[length - 1];
+        }
+    }
+
+    if (region < 'A' || region > 'P') {
+        return eOctoOk;
+    }
+    text[0] = region;
+    archive_set_meta("octopus_region", text);
+
+    for (int i = 0; kLists[i] != NULL; i++) {
+        char        path[256];
+        long        count;
+        tOctoResult result;
+        char        fuel = kLists[i][0];
+
+        snprintf(path, sizeof(path), "/products/%s/%s-tariffs/%c-1R-%s-%c/%s/?page_size=%d", OCTO_BASELINE_PRODUCT,
+                 (fuel == 'G') ? "gas" : "electricity", fuel, OCTO_BASELINE_PRODUCT, region, kLists[i] + 2,
+                 OCTO_RATES_PAGE_SIZE);
+        archive_delete_pages(OCTO_KIND_BASELINE, kLists[i], "-");
+        result = fetch_pages(path, false, OCTO_KIND_BASELINE, kLists[i], "-", &count);
+
+        if (result != eOctoOk) {
+            return result;
+        }
+    }
+
+    report("Octopus: Flexible Octopus rates for region %c (the baseline)", region);
     return eOctoOk;
 }
 
@@ -488,6 +547,10 @@ bool octo_fetch(int slot) {
         if (walk_rates(&account.agreements[i]) == eOctoStop) {
             return true;
         }
+    }
+
+    if (slot == OCTO_CURRENT && fetch_baseline(&account) == eOctoStop) {
+        return true;
     }
 
     for (int i = 0; i < account.meterCount; i++) {

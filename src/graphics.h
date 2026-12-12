@@ -49,6 +49,7 @@ void app_recalculate(void);
 void app_export_csv(void);
 void app_export_archive(void);
 void app_import_archive(void);
+void app_case_settings(void);
 
 #ifdef __cplusplus
 }

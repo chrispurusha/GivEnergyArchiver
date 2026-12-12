@@ -24,8 +24,8 @@ run) it refuses and says to set `$GIVENERGY_TOKEN`. The application asks in a di
 ## 4. Octopus
 
 `fetch` does GivEnergy and then, once `octopus-setup` has been run, Octopus. `octopus-setup` asks for the account
-number (letters, digits and dashes only, as it goes into a URL) and the key with no echo, and saves the key once
-Octopus has accepted it.
+number (letters, digits and dashes only, as it goes into a URL) and the key with no echo, and saves the key at
+once. A 401 or 403 from Octopus is reported.
 
 ## 5. MyEnergi
 

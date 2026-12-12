@@ -1,0 +1,92 @@
+/*
+ * GivEnergyArchiver - an archive of a GivEnergy system's history, for analysis.
+ *
+ * Copyright (C) 2026 Chris Turner
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+// Notes: Docs/code-notes/scenarios.c.md - "// notes §k" refers there.
+
+#ifndef __SCENARIOS_H__
+#define __SCENARIOS_H__
+
+#include <stdbool.h>
+
+#include "analysis.h"
+
+// The owner's figures for the case study (notes §1). Kept in the prefs; zero where not given.
+typedef struct {
+    double installPounds;       // solar and battery, as fitted
+    double petrolPencePerLitre;
+    double mpg;                 // the petrol car the EV is compared with (UK gallons)
+    double evMilesPerKwh;
+    double annualMiles;         // 0: from the car's kWh and evMilesPerKwh
+    double heatPumpCop;         // seasonal
+    double boilerEfficiency;
+    double farmPounds;          // shares in a community solar farm
+    double farmKwhPerYear;      // the shares' output credited to the household
+    double farmCreditPence;     // per kWh; 0: the year's mean export rate
+} tCaseSettings;
+
+void case_settings_defaults(tCaseSettings * settings);
+
+typedef enum {
+    eScenarioBaseline,
+    eScenarioSolar,
+    eScenarioSolarBattery,
+    eScenarioEv,
+    eScenarioHeatPump,
+    eScenarioFarm,
+    eScenarioFitted,
+    eScenarioFittedHeatPump,
+    eScenarioAll,
+    eScenarioCount
+} tScenarioId;
+
+typedef struct {
+    const char * name;
+    const char * note;          // what it assumes, in a few words
+    double       homePence;     // electricity and gas for the house, a year
+    double       carPence;      // petrol, or charging
+    double       standingPence;
+    double       elecKwh;       // bought from the grid (the car included where it charges)
+    double       exportKwh;
+    double       gasKwh;
+    double       petrolLitres;
+    double       kgCo2;
+    bool         available;     // false where the data for it is not held
+} tScenario;
+
+typedef struct {
+    char      from[8];
+    char      to[8];
+    int       monthsModelled;   // of twelve, with GivEnergy detail
+    int       monthsGas;        // of twelve, with gas readings
+    bool      haveBaseline;
+    bool      haveIntensity;
+    double    meanIntensity;    // g/kWh over the modelled half hours
+    double    miles;
+    double    selfSufficiency;  // of the house's electricity (car included), the share not bought (0..1)
+    double    solarKwh;
+    double    homeKwh;
+    double    paybackYears;     // the install cost over the system's yearly saving; 0 when not known
+    double    farmPaybackYears;
+    tScenario scenarios[eScenarioCount];
+} tScenarios;
+
+bool scenarios_compute(const tAnalysis * analysis, const tCaseSettings * settings, tScenarios * out);
+double scenario_total_pence(const tScenario * scenario);
+bool scenarios_write_csv(const char * folder, const tScenarios * scenarios);   // scenarios.csv
+
+#endif // __SCENARIOS_H__

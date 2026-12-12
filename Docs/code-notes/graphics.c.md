@@ -13,8 +13,8 @@ made-up archive to see the coverage bar without real data.
 ## 2. Fetch History
 
 The token comes from the Keychain (or `$GIVENERGY_TOKEN`); with none, `ask_token_dialog()` (`misc.mm` notes §1)
-asks for it. The token is handed to the worker, which saves a typed one in the Keychain only once the API has
-accepted it (`worker.c` notes §3). The local copy is cleared at once. The daily budget and page size are read from
+asks for it. The token is handed to the worker, which saves a typed one in the Keychain as the run begins
+(`worker.c` notes §3, §9). The local copy is cleared at once. The daily budget and page size are read from
 prefs here, on the main thread, and passed with the command: SynthLib's prefs are not meant to be shared between
 threads.
 
@@ -34,7 +34,7 @@ window's text. The window draws `draw_button_face()` and centres its own label a
 ## 5. Octopus and GivEnergy's limit
 
 The Octopus section's **Set Up...** (or Octopus > Set Up...) asks for the account number and key (`misc.mm` notes §2) and
-starts an Octopus-only run, which saves the key once Octopus has accepted it. The account number goes into URLs, so
+starts an Octopus-only run, which saves the key as it begins. The account number goes into URLs, so
 anything but capital letters, digits and dashes is refused. Once set up, Fetch History does GivEnergy and then
 Octopus. While GivEnergy's daily limit is in force, the controls row says until when (`fetch.c` notes §7).
 
@@ -48,7 +48,7 @@ selected one in the section blue. `GE_TAB=savings` or `months` opens on that tab
 Fetch History sits alone at the top: it covers every source that is set up. Below it a section per source,
 GivEnergy and Octopus, each with a Set Up... button, its credential's state and requests today on the same line,
 and what is held under it. GivEnergy's Set Up... asks for the token and runs a GivEnergy-only fetch, which saves
-the token once GivEnergy accepts it, as Octopus's does for its key. The menus follow the same order
+the token as it begins, as Octopus's does for its key. The menus follow the same order
 (`appMenuBar.c` notes §1).
 
 ## 8. Export and import
@@ -98,3 +98,26 @@ View > Hide Identifiers (remembered in the prefs as `hideIdentifiers`) replaces,
 the inverter serial, both Octopus account numbers, the hub and zappi serials, and the home folder (in the log's
 archive path) with Xs of the same length. Done in `text()`, the one place the window draws text, so a new line
 cannot forget it. Meant for screenshots; the archive and the exports are unchanged.
+
+## 14. SCENARIOS (2026-12-12)
+
+The organiser's case study (`Docs/design.md` §10): a year in a few lines (use, self-sufficiency, cost, payback,
+emissions, back-up power), a table of the scenarios (each one's total cost, and its saving against the baseline in pounds and as a percentage of
+the baseline's total), and three charts with a row per scenario level with the
+others: pounds (home energy, car, standing charges stacked), kWh (grid electricity and gas) and kg CO2. A scenario
+the data cannot support yet is greyed with what it needs. The figures come from `scenarios_compute()`
+(`scenarios.c`) each frame, from the analysis in the snapshot and the owner's settings, so a changed setting shows at
+once without recalculating.
+
+The settings are ten numbers in the prefs under `case.*` (install cost, petrol price and mpg, the EV's miles per
+kWh and miles a year, heat pump COP, boiler efficiency, the solar farm's cost, output and credit), edited in Case
+Study Settings... (the tab's Settings... button, or the Fetch menu) through `ask_case_settings()` (`misc.mm` notes
+§5). The worker is given a copy for the scenarios CSV, as the prefs belong to the main thread. `GE_TAB=scenarios`
+opens on the tab.
+
+## 15. While the first analysis runs (2026-12-12)
+
+The analysis takes up to half a minute over a few years of half hours, and runs as soon as the app opens. Until it
+has finished once (`analysed` in the snapshot), SAVINGS, MONTHS, CAR and SCENARIOS say the archive is being read
+rather than "nothing to analyse yet", which looked as if the archive were empty.
+

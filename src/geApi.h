@@ -36,8 +36,7 @@ void ge_api_shutdown(void);
 bool ge_api_request(const char * path, const char * jsonBody, tGeResponse * response);
 #define ge_response_free    http_response_free
 
-// True once any request has had a 2xx answer: the token works.
-bool ge_api_token_accepted(void);
+bool ge_api_token_refused(void);   // GivEnergy answered 401 or 403: the token is wrong or revoked
 
 // Requests made by this process so far.
 long ge_api_request_count(void);

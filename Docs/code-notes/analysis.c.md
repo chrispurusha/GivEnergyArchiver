@@ -23,8 +23,13 @@ rate here until the dispatches are fetched (design §7.4). Standing charges are 
 ## 3. GivEnergy's half hours
 
 The data points carry the day's running totals (`today`: solar, consumption, grid import and export, battery
-charge and discharge, kWh). The last point in each half hour is taken and the previous half hour's subtracted; a
-total that goes down has been reset, and its value is the half hour's. Energy flows, where they have been fetched,
+charge and discharge, kWh). The highest value of each total in a half hour is taken and the previous half hour's
+subtracted; a total that goes down has been reset, and its value is the half hour's.
+
+The highest, not the last (2026-12-12): the inverter's clock sometimes resets the totals a few seconds before
+midnight, so a day's page can end with a point at 23:59 reading 0. Taking the last point lost the whole 23:30
+half hour on those days, about one day in five in the owner's November 2026, and that is when Intelligent Octopus
+Go starts the car: up to 1.5 kWh a day, found by comparing GivEnergy's grid import with the Octopus meter. Energy flows, where they have been fetched,
 fill half hours the data points do not cover: home is PV-to-home + grid-to-home + battery-to-home, solar is
 PV-to-home + PV-to-battery + PV-to-grid. Where both sources cover a half hour, GivEnergy's grid import agrees with
 Octopus's meter to within a few percent.
@@ -68,8 +73,31 @@ plain numbers, local times.
 ## 8. The zappi's records
 
 Where the archive holds the zappi's day (any UTC day with records), its minutes are summed into half hours and
-replace the estimate for every half hour of that day, charging or not: `h1b`+`h2b`+`h3b` is energy to the car
-from the grid ("boosted"), `h1d`+`h2d`+`h3d` diverted from the solar, both in joules (/ 3,600,000 for kWh). The
-grid part is priced at the half hour's import rate; the solar part is free (it would otherwise have been exported,
-which the savings already count). A measured half hour under 0.05 kWh is not charging. Sessions say whether every
+replace the estimate for every half hour of that day, charging or not: `h1b`+`h2b`+`h3b` ("boosted") and
+`h1d`+`h2d`+`h3d` ("diverted") together are the energy to the car, in joules (/ 3,600,000 for kWh).
+
+Which part was solar is not taken from the zappi (2026-12-12). It splits boosted from diverted by its own mode and
+sensors, and a zappi with no generation sensor (`gen` always 0, as here) cannot know: from December 2025 every
+charge in the owner's records is "diverted", winter nights included; the owner confirms little solar went to the car
+in that time, Octopus having taken over when it charges. So the car's solar in a half hour is the
+smaller of what it took and the solar left over after the rest of the house (GivEnergy's solar less its home use
+without the car); the rest is grid. With no GivEnergy detail for the half hour it is all grid. Solar that went
+through the battery first counts as grid, so the solar share is if anything low. The grid part is priced at the
+half hour's import rate; the solar part is free (it would otherwise have been exported). A measured half hour under 0.05 kWh is not charging. Sessions say whether every
 half hour of them was measured. A missing minute (a lost radio packet, about two a day) is not filled in.
+
+## 10. Gas in cubic metres or kWh (2026-12-12)
+
+Octopus gives a gas meter's readings as the meter reports them: SMETS2 in m3, SMETS1 in kWh, unmarked. The last
+365 days of readings, as a year, are compared with the meter point's `consumption_standard` (its annual quantity,
+in kWh): whichever of ×1 and ×11.22 lands nearer is the factor (11.22 = 1.02264 volume correction × 39.5 MJ/m3
+calorific value / 3.6). With no annual quantity, under 3,000 a year is taken as m3.
+
+## 11. The case study's sums
+
+For `scenarios.c`: `an_case` is the modelled half hours with the baseline electricity rate (Flexible Octopus,
+`octoFetch.c` notes §9) and the regional carbon intensity (missing half hours take the mean); `an_gascase` the gas
+half hours with the actual and baseline gas rates and the electricity rates of the same half hour. `kCase` sums them
+by local month: kWh, pence and grams for each way of meeting the same use, nothing that depends on a setting (the
+heat pump's electricity is linear in the gas, so the setting is applied after). `kCaseYear` sums the standing
+charges over each day of the last twelve complete months: baseline electricity and gas, actual electricity and gas.

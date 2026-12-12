@@ -24,6 +24,7 @@
 #include <stdbool.h>
 
 #include "analysis.h"
+#include "scenarios.h"
 #include "archive.h"
 
 #define WORKER_LOG_LINES    (40)
@@ -64,6 +65,7 @@ typedef struct {
     int             coverageDays;
     unsigned char   coverage[eSourceCount][WORKER_MAX_DAYS]; // by source (notes §10)
     bool            analysing;
+    bool            analysed;                                // the first analysis since launch is done (notes §12)
     tAnalysis       analysis;                                // rebuilt at start, after each fetch and import (notes §6)
     int             logCount;                                // lines in `log`, oldest first
     char            log[WORKER_LOG_LINES][WORKER_LOG_WIDTH];
@@ -76,7 +78,7 @@ void worker_quit(void);
 void worker_snapshot(tWorkerState * out);
 
 // A fetch: GivEnergy when `token` is not empty, then Octopus when `octoKey` is not empty. Credentials are cleared
-// by the worker once in use; a `typed` one is saved in the Keychain once the service has accepted it. A non-empty
+// by the worker once in use; a `typed` one is saved in the Keychain as soon as the run begins. A non-empty
 // `octoAccount` sets (or changes) the Octopus account number first.
 typedef struct {
     char token[1024];
@@ -99,7 +101,8 @@ void worker_refresh(void);
 void worker_log(const char * line);
 
 void worker_analyse(void);
-void worker_export_csv(const char * folder);       // notes §7: these three run between fetches
+void worker_set_case_settings(const tCaseSettings * settings); // for the scenarios CSV
+void worker_export_csv(const char * folder);                   // notes §7: these three run between fetches
 void worker_export_archive(const char * path);
 void worker_import_archive(const char * path);
 

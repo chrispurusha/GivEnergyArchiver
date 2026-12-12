@@ -61,11 +61,64 @@ typedef struct {
     bool   measured;          // every half hour from the zappi's records, not estimated
 } tCarSession;
 
+// notes §11: the case study's sums for one month, before any setting is applied. Pence, kWh, grams of CO2.
+typedef struct {
+    char   month[8];
+    int    daysInMonth;
+    int    modelSlots;        // electricity: half hours with meter, rate, house's use and solar
+    double homeKwh;           // the house's use, the car included
+    double houseKwh;          // ... less the car
+    double solarKwh;
+    double importKwh;
+    double exportKwh;
+    double carKwh;
+    double carGridKwh;
+    double carSolarKwh;
+    double soloImportKwh;     // solar only: the house's use less the solar at the time, the rest exported
+    double soloExportKwh;
+    double baseElecPence;     // the house (no car) at the baseline rate
+    double soloPence;         // solar only, at the baseline rate, export at the actual export rate
+    double housePaidPence;    // as metered, less the car's grid energy, its solar exported instead
+    double paidPence;         // as metered
+    double exportPence;       // what the export earned
+    double carGridPence;
+    double carSolarPence;     // the car's solar, at the export rate it would have earned
+    double houseGrams;        // emissions at each half hour's regional intensity
+    double soloGrams;
+    double housePaidGrams;
+    double carGrams;
+    double netGrams;          // import less export
+    double intensitySum;      // with intensitySlots, the mean intensity
+    int    intensitySlots;
+    int    gasSlots;          // gas: half hours with a reading
+    double gasKwh;
+    double gasPence;          // at the actual gas rate
+    double gasBasePence;      // at the baseline gas rate
+    double gasElecBasePence;  // the same kWh of electricity at the baseline rate, then (heat pump)
+    double gasElecPence;      // ... at the actual import rate
+    double gasGrams;          // the same kWh of electricity's emissions
+} tCaseMonth;
+
+// Standing charges over the case year, pence (notes §11).
+typedef struct {
+    char   from[8];           // the last twelve complete months
+    char   to[8];
+    int    days;
+    double baseElec;
+    double baseGas;
+    double elec;
+    double gas;
+    double gasFactor;         // kWh per unit the gas meter reports: 1, or about 11.2 for m3 (notes §10)
+} tCaseYear;
+
 typedef struct {
     int            count;
     tAnalysisMonth months[ANALYSIS_MAX_MONTHS];     // oldest first
     int            sessionCount;
     tCarSession    sessions[ANALYSIS_MAX_SESSIONS]; // newest first
+    int            caseCount;
+    tCaseMonth     caseMonths[ANALYSIS_MAX_MONTHS]; // oldest first
+    tCaseYear      caseYear;
 } tAnalysis;
 
 // Both run on the worker thread, which owns the archive.

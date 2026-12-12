@@ -153,13 +153,7 @@ bool http_request(tHttpClient * client, const char * url, const char * jsonBody,
     curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->status);
 
     if (withCredentials) {
-        bool was = client->accepted;
-
-        client->accepted = was || (response->status >= 200 && response->status < 300);
-
-        if (client->accepted && !was && client->onAccepted != NULL) {   // notes §4
-            client->onAccepted();
-        }
+        client->refused = client->refused || response->status == 401 || response->status == 403;    // notes §4
     }
     return true;
 }

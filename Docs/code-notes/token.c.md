@@ -18,10 +18,11 @@ The item's access list names the binary that created it by its code signature. T
 rebuild is a "different" program and macOS asks once whether it may read the item: answer Always Allow. That
 prompt is the Keychain doing its job, not a fault.
 
-## 2. Saving only what works
+## 2. Saving on entry
 
-A typed token is saved only after the API has answered a request with it (`worker.c` notes §3), so a mistyped one
-is not kept. The buffers holding it are cleared once libcurl has its own copy in the header.
+A typed token or key is saved as soon as it is entered (`worker.c` notes §9); one its service refuses with a 401
+or 403 is reported in the log, and Forget... clears it. The buffers holding it are cleared once libcurl has its
+own copy.
 
 ## 3. The Octopus key
 

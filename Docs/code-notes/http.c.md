@@ -22,7 +22,8 @@ in clear text. The system libcurl of macOS 12 predates the option and ignores it
 is a host name - letters, digits, dots and dashes - since it goes into the next URL. `digest` makes the
 user:password Digest rather than Basic.
 
-## 4. onAccepted
+## 4. refused
 
-Called once, on the worker thread, the first time a request with the client's credentials gets a 2xx answer: the
-worker saves a just-typed key there (`worker.c` notes §9).
+Set once any request with the client's credentials gets a 401 or 403: the key is wrong or has been revoked. The
+worker and the tool report it, naming the Forget... item that clears the key (`worker.c` notes §9). Keys are
+saved as entered, so this is how a mistyped one comes to light.

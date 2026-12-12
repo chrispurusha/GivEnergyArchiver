@@ -25,6 +25,7 @@
 
 #include "prefs.h"
 #include "archive.h"
+#include "ciFetch.h"
 #include "geDefs.h"
 #include "fetch.h"
 #include "geApi.h"
@@ -84,12 +85,17 @@ static bool run_online(const char * command, const tFetchOptions * options) {
         }
         token_trim(token);
         source = (token[0] != '\0') ? eTokenTyped : eTokenNone;
+
+        if (source == eTokenTyped) {   // saved as entered, before any request
+            token_save(token);
+        }
     }
 
     if (source == eTokenNone || !ge_api_init(token)) {
         memset(token, 0, sizeof(token));
         return false;
     }
+    memset(token, 0, sizeof(token));   // libcurl's header has its own copy
 
     if (strcmp(command, "discover") == 0 || !archive_get_meta("inverter_serial", serial, sizeof(serial))) {
         ok = fetch_discover(options);
@@ -97,15 +103,13 @@ static bool run_online(const char * command, const tFetchOptions * options) {
         ok = true;
     }
 
-    if (source == eTokenTyped && ge_api_token_accepted()) {
-        token_save(token);
-    } else if (source == eTokenTyped) {
-        fprintf(stderr, "The token was not accepted, so it has not been saved\n");
-    }
-    memset(token, 0, sizeof(token));
-
-    if (ok && strcmp(command, "fetch") == 0) {
+    if (ok && !ge_api_token_refused() && strcmp(command, "fetch") == 0) {
         ok = fetch_history(options);
+    }
+
+    if (ge_api_token_refused()) {
+        fprintf(stderr, "GivEnergy refused the token: check it, or run forget-token and enter another\n");
+        ok = false;
     }
     printf("GivEnergy: %ld request%s made\n", ge_api_request_count(), (ge_api_request_count() == 1) ? "" : "s");
     ge_api_shutdown();
@@ -119,8 +123,9 @@ static bool run_octopus(const char * typedKey) {
 
     if (typed) {
         snprintf(key, sizeof(key), "%s", typedKey);
+        octopus_key_save(OCTO_CURRENT, key); // saved as entered, before any request
     } else if (octopus_key_lookup(OCTO_CURRENT, key, sizeof(key)) == eTokenNone) {
-        return true;   // not set up: nothing to do
+        return true;                         // not set up: nothing to do
     }
 
     if (!octo_init(key)) {
@@ -129,18 +134,16 @@ static bool run_octopus(const char * typedKey) {
     }
     octo_fetch(OCTO_CURRENT);
 
+    if (octo_key_refused()) {
+        fprintf(stderr, "Octopus refused the key: check it, or run octopus-setup again\n");
+    }
+
     if (!typed && octopus_key_lookup(OCTO_OLDER, key, sizeof(key)) != eTokenNone) {   // notes §4
         octo_shutdown();
 
         if (octo_init(key)) {
             octo_fetch(OCTO_OLDER);
         }
-    }
-
-    if (typed && octo_key_accepted()) {
-        octopus_key_save(OCTO_CURRENT, key);
-    } else if (typed) {
-        fprintf(stderr, "The Octopus key was not accepted, so it has not been saved\n");
     }
     memset(key, 0, sizeof(key));
     printf("Octopus: %ld request%s made\n", octo_request_count(), (octo_request_count() == 1) ? "" : "s");
@@ -164,6 +167,10 @@ static bool run_myenergi(void) {
     }
     memset(key, 0, sizeof(key));
     me_fetch();
+
+    if (me_key_refused()) {
+        fprintf(stderr, "MyEnergi refused the key: check it, or enter another in the app\n");
+    }
     me_shutdown();
     return true;
 }
@@ -275,6 +282,7 @@ int main(int argc, char ** argv) {
         ok = run_online(command, &options);
         ok = run_octopus(NULL) && ok;
         ok = run_myenergi() && ok;
+        ci_fetch();   // public; needs the Octopus region
     } else if (strcmp(command, "octopus-setup") == 0) {
         ok = octopus_setup();
     } else {

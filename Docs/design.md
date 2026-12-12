@@ -92,7 +92,7 @@ the cap seen so far.
 ### 4.1 The token
 
 Asked for on the first Fetch History, in a secure field (the command line tool asks at the terminal with no echo),
-and saved in the login Keychain only once the API has accepted it. `$GIVENERGY_TOKEN` overrides it for scheduled
+and saved in the login Keychain as soon as it is entered. `$GIVENERGY_TOKEN` overrides it for scheduled
 runs; GivEnergy > Forget Token... removes it. Never in the repository, a log, a URL,
 a command line or the archive (`code-notes/token.c.md`).
 
@@ -214,7 +214,7 @@ hour (`code-notes/octoFetch.c.md` §7). Added 2026-12-12, when the current accou
 ## 8. Credentials
 
 No key is ever in the repository, a log, a URL, a command line or the archive. Each is asked for in a secure
-field (or at the terminal with no echo) and saved in the login Keychain as soon as its service has accepted it. All
+field (or at the terminal with no echo) and saved in the login Keychain as soon as it is entered; a 401 or 403 from its service is reported in the log. All
 of them share one Keychain item, so a new build asks for Keychain access once rather than once per source
 (`code-notes/token.c.md` §6).
 
@@ -236,7 +236,7 @@ but cannot separate it. Code in `src/meFetch.c`, notes in `code-notes/meFetch.c.
 Earlier years the zappi does not reach stay estimated; the household's notes on how use changed (kept out of the
 repository) can guide any further estimate.
 
-## 10. What the organiser wants: the household case study (planned 2026-12-12)
+## 10. What the organiser wants: the household case study (planned 2026-12-12, built the same day)
 
 The organiser's brief, in outline (the household's own figures stay out of the repository; the install cost,
 house details and car mileage are settings the owner types in, kept in the prefs, never in the code or docs):
@@ -261,10 +261,10 @@ house details and car mileage are settings the owner types in, kept in the prefs
 | Solar, home, battery | GivEnergy data points | Have, as far as the fetch has reached |
 | Car charging, grid and solar | zappi, from 2023-08-23 (§9) | Have |
 | Tariffs, electricity | Octopus | Have, from April 2022 |
-| **Gas use and tariffs** | Octopus: the account has a gas meter point with agreements from April 2022 | **To fetch** - same REST pattern as electricity (`/gas-meter-points/{mprn}/meters/{serial}/consumption/`, `/products/{p}/gas-tariffs/{t}/standard-unit-rates/` and standing charges). SMETS2 meters report m3: convert with the volume correction (1.02264) and the calorific value (about 39.5 MJ/m3) to kWh |
-| **Carbon intensity** | National Grid ESO Carbon Intensity API (`api.carbonintensity.org.uk`, regional half-hourly, from 2018, no key) | **To fetch** - a fourth source; archive by month like Octopus. Gas at a fixed factor (about 0.18 kg/kWh) |
-| Plain standard tariff for the baseline | Octopus's standard variable product rates (public, no key), or the price cap by quarter | To choose; the price cap is the fairer "no special tariff" baseline |
-| Install cost, petrol price and mpg, heat pump COP | Owner's settings | To add (a Settings dialog) |
+| **Gas use and tariffs** | Octopus: the account has a gas meter point with agreements from April 2022 | **Fetched** (`code-notes/octoFetch.c.md` §8) - same REST pattern as electricity (`/gas-meter-points/{mprn}/meters/{serial}/consumption/`, `/products/{p}/gas-tariffs/{t}/standard-unit-rates/` and standing charges). SMETS2 meters report m3: convert with the volume correction (1.02264) and the calorific value (about 39.5 MJ/m3) to kWh |
+| **Carbon intensity** | National Grid ESO Carbon Intensity API (`api.carbonintensity.org.uk`, regional half-hourly, from 2018, no key) | **Fetched** (`code-notes/ciFetch.c.md`) - a fourth source; archive by month like Octopus. Gas at a fixed factor (about 0.18 kg/kWh) |
+| Plain standard tariff for the baseline | Flexible Octopus (`VAR-22-11-01`), the variable tariff that follows the price cap, for the region (public, no key) | **Fetched** (`code-notes/octoFetch.c.md` §9) |
+| Install cost, petrol price and mpg, heat pump COP, solar farm terms | Owner's settings | **Added**: Case Study Settings... (`code-notes/scenarios.c.md` §1) |
 
 ### 10.2 Scenarios, from the half hours
 
@@ -290,3 +290,12 @@ petrol x 2.3 kg/litre; export credited at the intensity it displaced.
 
 A SCENARIOS tab: one bar per scenario (pounds), a second chart in kWh, a third in kg CO2, with payback in years
 and self-sufficiency as figures above. The CSV export gains a scenarios table, for the organiser's own charts.
+
+### 10.4 As built (2026-12-12)
+
+The scenarios are as §10.2 with these choices (`code-notes/scenarios.c.md` §4): the baseline and the measures that
+do not change the tariff use Flexible Octopus; Solar + battery and the "Now" rows (the system as it is) are as metered on the household's own
+tariff, since the battery's worth is mostly that tariff; the heat pump takes the gas's heat at the boiler's
+efficiency over the COP, priced at the half hour the gas was burnt. The year is the last twelve complete months,
+scaled up from the months held until all twelve are, and the tab says so. The car's solar share comes from
+GivEnergy's surplus, not the zappi's "diverted" count (`code-notes/analysis.c.md` §8).

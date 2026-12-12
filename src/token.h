@@ -35,7 +35,7 @@ typedef enum {
 tTokenSource token_lookup(char * out, size_t outSize);
 void token_trim(char * token);   // a pasted token's stray spaces and line ends
 
-// Saves a typed token in the login Keychain once the API has accepted it.
+// Saves a typed token in the login Keychain (as soon as it is entered).
 bool token_save(const char * token);
 bool token_forget(void);
 

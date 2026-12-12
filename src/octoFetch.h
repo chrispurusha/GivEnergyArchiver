@@ -23,15 +23,17 @@
 
 #include <stdbool.h>
 
-#define OCTO_KIND_ACCOUNT    "octopus-account"
-#define OCTO_KIND_IMPORT     "octopus-import"
-#define OCTO_KIND_EXPORT     "octopus-export"
-#define OCTO_KIND_RATES      "octopus-rates"
+#define OCTO_KIND_ACCOUNT        "octopus-account"
+#define OCTO_KIND_IMPORT         "octopus-import"
+#define OCTO_KIND_EXPORT         "octopus-export"
+#define OCTO_KIND_RATES          "octopus-rates"
+#define OCTO_KIND_GAS            "octopus-gas"      // half-hourly, as the meter gives it (m3 or kWh: notes §8)
+#define OCTO_KIND_BASELINE       "octopus-baseline" // Flexible Octopus for the region, key "E/standard-unit-rates" etc.
+#define OCTO_BASELINE_PRODUCT    "VAR-22-11-01"     // notes §9
 
 bool octo_init(const char * apiKey);
 void octo_shutdown(void);
-bool octo_key_accepted(void);                    // a request with the key has had a 2xx answer
-void octo_on_accepted(void ( *callback )(void)); // after octo_init
+bool octo_key_refused(void);                     // a 401 or 403: the key is wrong or revoked
 long octo_request_count(void);
 
 // Reads the account (meters, tariff history), then each tariff's rates and each meter's half-hourly readings by

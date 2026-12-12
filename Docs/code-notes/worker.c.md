@@ -14,8 +14,9 @@ arrive without a query per line.
 
 ## 3. Saving a typed token
 
-As in the command line tool: a token typed in the dialog is saved in the Keychain only once a request with it has
-had a 2xx answer, so a mistyped one is not kept. The worker's copy is cleared once libcurl has its header.
+A token typed in the dialog is saved in the Keychain when the run begins, before any request (§9). If GivEnergy
+answers 401 or 403 the log says the token was refused and the history walk is skipped; Forget Token... and a new
+one put it right. The worker's copy is cleared as soon as libcurl's header holds it.
 
 ## 4. Checking for a saved token
 
@@ -27,7 +28,7 @@ access prompt, and a prompt a second would be unusable.
 
 A fetch request carries the GivEnergy token and the Octopus key (either may be empty) and, from the setup dialog,
 a new account number. GivEnergy runs first, then Octopus unless the run was stopped; each credential is cleared once
-its client holds it, and a typed one is saved only if its own service accepted it.
+its client holds it; a typed one has already been saved (§9).
 
 ## 6. The analysis
 
@@ -43,17 +44,34 @@ are refused with a line in the log.
 ## 8. MyEnergi
 
 Third in a fetch, after Octopus: the hub serial comes from meta (set from the dialog), the key from the request,
-saved once MyEnergi has accepted it. A new hub serial clears the remembered server, so the director is asked again.
+saved when the run begins (§9). A new hub serial clears the remembered server, so the director is asked again.
 
-## 9. Saving a typed key early
+## 9. Saving a typed key on entry (2026-12-12, owner)
 
-A key typed into Set Up... is saved in the Keychain the moment its service first answers it with a 2xx
-(`http.c` notes §4), not when the run ends. A first MyEnergi run walks a year or more at two seconds a day, and
-saving at the end left the window saying "key not set" throughout, and lost the key altogether if the app was quit
-part way. The GivEnergy token was already saved after its first request.
+Every key typed into a Set Up... dialog is saved in the Keychain as the run begins, before any request. It used to
+be saved only once its service had answered a request with it with a 2xx, so that a mistyped key was not kept.
+That held the key hostage to the service: while GivEnergy's daily limit is in force nothing is sent, so a token
+entered then could not be saved until the limit lifted, and an archive brought from another Mac skipped the one
+request that used to come first. Now a wrong key is caught the other way: a 401 or 403 (`http.c` notes §4) puts a
+line in the log naming the Forget... item that clears it.
 
 ## 10. Coverage by source
 
 The snapshot carries one row of day states per source (GivEnergy data points, Octopus import readings, MyEnergi
 minutes) on one timeline: from commissioning, or before an inverter is known, from the oldest Octopus or MyEnergi
 day held, to yesterday.
+
+## 11. Pending commands (2026-12-12)
+
+The window posts commands to the worker; each waiting command is a bit in `sPending`, and the worker takes Quit
+first, then the rest in the enum's order. It used to be one slot that each post overwrote. `worker_fetch` sets
+`busy` at once, so the button reads Stop, and posts Fetch; if the window then posted a Refresh before the worker
+woke (closing the token dialog gives the window focus back, and focus posts a Refresh) the Fetch was lost and
+`busy` was never cleared: the window said "Fetching..." for good with nothing running. The worker is often busy
+just after launch, analysing the archive, which made the gap wide.
+
+## 12. Analysed
+
+`analysed` turns true when the first analysis since launch finishes and stays true; the window uses it to tell
+"still reading" from "nothing there" (`graphics.c` notes §15).
+

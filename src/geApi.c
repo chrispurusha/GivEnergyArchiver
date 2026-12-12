@@ -43,8 +43,8 @@ bool ge_api_request(const char * path, const char * jsonBody, tGeResponse * resp
     return http_request(&sClient, url, jsonBody, true, response);
 }
 
-bool ge_api_token_accepted(void) {
-    return sClient.accepted;
+bool ge_api_token_refused(void) {
+    return sClient.refused;
 }
 
 long ge_api_request_count(void) {

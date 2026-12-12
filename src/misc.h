@@ -36,6 +36,8 @@ bool ask_token_dialog(char * out, size_t outSize);
 bool ask_octopus_dialog(bool older, char * account, size_t accountSize, char * key, size_t keySize);
 // The hub serial (plain) and API key (secure) for MyEnergi; as above.
 bool ask_myenergi_dialog(char * hub, size_t hubSize, char * key, size_t keySize);
+// The case study's figures, each a number (scenarios.h); false when cancelled. Fields left unchanged keep their value.
+bool ask_case_settings(double * values, const char *const * labels, int count);
 // Native file panels; false when cancelled.
 bool choose_save_file(const char * title, const char * defaultName, char * out, size_t outSize);
 bool choose_open_file(const char * title, char * out, size_t outSize);

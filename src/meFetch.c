@@ -67,12 +67,8 @@ void me_shutdown(void) {
     http_client_shutdown(&sClient);
 }
 
-void me_on_accepted(void ( *callback )(void)) {
-    sClient.onAccepted = callback;
-}
-
-bool me_key_accepted(void) {
-    return sClient.accepted;
+bool me_key_refused(void) {
+    return sClient.refused;
 }
 
 // notes §2: every answer may name the server to use from then on

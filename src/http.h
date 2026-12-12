@@ -40,8 +40,7 @@ typedef struct {
     char   userPassword[600];  // user:password for HTTP Basic (or Digest), "" for none
     bool   digest;             // HTTP Digest instead of Basic (MyEnergi)
     long   requestCount;
-    bool   accepted;           // a request with these credentials has had a 2xx answer
-    void (*onAccepted)(void);  // called once, on the first 2xx answer
+    bool   refused;            // a request with these credentials has had a 401 or 403: the key is wrong
 } tHttpClient;
 
 bool http_client_init(tHttpClient * client);

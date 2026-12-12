@@ -49,6 +49,7 @@ ACTION(action_reveal, app_reveal_archive())
 ACTION(action_fetch, app_fetch())
 ACTION(action_stop, app_stop())
 ACTION(action_recalculate, app_recalculate())
+ACTION(action_case_settings, app_case_settings())
 ACTION(action_setup_givenergy, app_setup_givenergy())
 ACTION(action_forget_givenergy, app_forget_token())
 ACTION(action_givenergy_page, open_url("https://givenergy.cloud/account-settings/api-tokens"))
@@ -79,9 +80,10 @@ static void open_file_menu(tCoord anchor) {
 
 static void open_fetch_menu(tCoord anchor) {
     static tMenuItem items[] = {
-        MENU_ITEM("Fetch History",       action_fetch),
-        MENU_ITEM("Stop Fetching",       action_stop),
-        MENU_ITEM("Recalculate Savings", action_recalculate),
+        MENU_ITEM("Fetch History",          action_fetch),
+        MENU_ITEM("Stop Fetching",          action_stop),
+        MENU_ITEM("Recalculate Savings",    action_recalculate),
+        MENU_ITEM("Case Study Settings...", action_case_settings),
         MENU_END,
     };
 

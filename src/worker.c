@@ -24,6 +24,8 @@
 #include <time.h>
 
 #include "archive.h"
+#include "ciFetch.h"
+#include "scenarios.h"
 #include "dates.h"
 #include "fetch.h"
 #include "geApi.h"
@@ -48,11 +50,12 @@ static pthread_t       sThread;
 static pthread_mutex_t sLock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t  sWake = PTHREAD_COND_INITIALIZER;
 static tWorkerState    sState;          // under sLock
-static tCommand        sCommand;        // under sLock
+static unsigned        sPending;        // under sLock: a bit per tCommand waiting (notes §11)
 static tFetchRequest   sRequest;        // under sLock until taken
 static char            sArchivePath[1024];
 static char            sPath[1024];     // under sLock: the file or folder of an export or import
 static tAnalysis       sAnalysis;       // worker thread only
+static tCaseSettings   sCase;           // under sLock: the window's copy, for the scenarios CSV
 static void            (*sWakeUi)(void);
 static double          sLastRefresh;
 
@@ -143,6 +146,7 @@ static void refresh_state(bool checkToken) {
         fresh.haveMeKey        = sState.haveMeKey;
     }
     fresh.analysing = sState.analysing;
+    fresh.analysed  = sState.analysed;
     fresh.analysis  = sAnalysis;
     fresh.logCount  = sState.logCount;
     memcpy(fresh.log, sState.log, sizeof(fresh.log));
@@ -196,71 +200,41 @@ static void run_givenergy(tFetchRequest * request) {
         report("Could not start the network layer");
         return;
     }
+    memset(request->token, 0, sizeof(request->token));   // libcurl's header has its own copy
 
     if (!archive_get_meta("inverter_serial", serial, sizeof(serial))) {
         ok = fetch_discover(&options);
     }
 
-    if (request->tokenTyped && ge_api_token_accepted()) {   // notes §3
-        token_save(request->token);
-    } else if (request->tokenTyped) {
-        report("The GivEnergy token was not accepted, so it has not been saved");
-    }
-    memset(request->token, 0, sizeof(request->token));
-
-    if (ok) {
+    if (ok && !ge_api_token_refused()) {
         fetch_history(&options);
+    }
+
+    if (ge_api_token_refused()) {   // notes §3
+        report("GivEnergy refused the token: check it, or enter another after GivEnergy > Forget Token...");
     }
     report("GivEnergy: %ld request%s made", ge_api_request_count(), (ge_api_request_count() == 1) ? "" : "s");
     ge_api_shutdown();
 }
 
-// notes §9: a typed key is saved the moment its service first accepts it, not when the run ends
-static tFetchRequest * sTyped;
-static int             sTypedSlot;
-
-static void save_octopus_key(void) {
-    if (sTyped == NULL) {
-        return;
-    }
-
-    if (sTypedSlot == OCTO_CURRENT && sTyped->octoKeyTyped) {
-        octopus_key_save(OCTO_CURRENT, sTyped->octoKey);
-    } else if (sTypedSlot == OCTO_OLDER && sTyped->octoOlderKeyTyped) {
-        octopus_key_save(OCTO_OLDER, sTyped->octoOlderKey);
-    }
-    refresh_state(true);
-}
-
-static void save_myenergi_key(void) {
-    if (sTyped != NULL && sTyped->meKeyTyped) {
-        myenergi_key_save(sTyped->meKey);
-        refresh_state(true);
-    }
-}
-
 static void run_octopus(tFetchRequest * request, int slot) {
-    char * key   = (slot == OCTO_OLDER) ? request->octoOlderKey : request->octoKey;
-    bool   typed = (slot == OCTO_OLDER) ? request->octoOlderKeyTyped : request->octoKeyTyped;
+    char * key = (slot == OCTO_OLDER) ? request->octoOlderKey : request->octoKey;
 
     if (!octo_init(key)) {
         report("Could not start the network layer");
         return;
     }
+    memset(key, 0, 256);
 
     if (slot == OCTO_OLDER) {
         report("Octopus: the older account");
     }
-    sTyped     = request;
-    sTypedSlot = slot;
-    octo_on_accepted(save_octopus_key);
     octo_fetch(slot);
-    sTyped     = NULL;
 
-    if (typed && !octo_key_accepted()) {
-        report("The Octopus key was not accepted, so it has not been saved");
+    if (octo_key_refused()) {
+        report("Octopus refused the key: check it, or enter another after Octopus > %s",
+               (slot == OCTO_OLDER) ? "Forget Older Account Key..." : "Forget Key...");
     }
-    memset(key, 0, 256);
     report("Octopus: %ld request%s made", octo_request_count(), (octo_request_count() == 1) ? "" : "s");
     octo_shutdown();
 }
@@ -269,18 +243,41 @@ static void run_myenergi(tFetchRequest * request) {
     char hub[24];
 
     if (!archive_get_meta("myenergi_hub", hub, sizeof(hub)) || hub[0] == '\0' || !me_init(hub, request->meKey)) {
+        memset(request->meKey, 0, sizeof(request->meKey));
         return;
     }
-    sTyped = request;
-    me_on_accepted(save_myenergi_key);
-    me_fetch();
-    sTyped = NULL;
-
-    if (request->meKeyTyped && !me_key_accepted()) {
-        report("The MyEnergi key was not accepted, so it has not been saved");
-    }
     memset(request->meKey, 0, sizeof(request->meKey));
+    me_fetch();
+
+    if (me_key_refused()) {
+        report("MyEnergi refused the key: check it, or enter another after MyEnergi > Forget Key...");
+    }
     me_shutdown();
+}
+
+// notes §9: a typed key is saved as soon as it is entered, before any request
+static void save_typed_keys(const tFetchRequest * request) {
+    bool any = false;
+
+    if (request->tokenTyped) {
+        any = token_save(request->token) || any;
+    }
+
+    if (request->octoKeyTyped) {
+        any = octopus_key_save(OCTO_CURRENT, request->octoKey) || any;
+    }
+
+    if (request->octoOlderKeyTyped) {
+        any = octopus_key_save(OCTO_OLDER, request->octoOlderKey) || any;
+    }
+
+    if (request->meKeyTyped) {
+        any = myenergi_key_save(request->meKey) || any;
+    }
+
+    if (any) {
+        refresh_state(true);
+    }
 }
 
 static void run_fetch(void) {
@@ -303,6 +300,7 @@ static void run_fetch(void) {
         archive_set_meta("myenergi_hub", request.meHub);
         archive_set_meta("myenergi_server", "");   // a new hub: ask the director again
     }
+    save_typed_keys(&request);
 
     if (request.token[0] != '\0') {
         run_givenergy(&request);
@@ -319,6 +317,10 @@ static void run_fetch(void) {
     if (request.meKey[0] != '\0' && !fetch_stop_requested()) {
         run_myenergi(&request);
     }
+
+    if (!fetch_stop_requested()) {
+        ci_fetch();   // public; needs the Octopus region
+    }
     memset(&request, 0, sizeof(request));
 }
 
@@ -333,8 +335,23 @@ static void analyse(void) {   // notes §6
     analysis_build(&sAnalysis);
     pthread_mutex_lock(&sLock);
     sState.analysing = false;
+    sState.analysed  = true;
     pthread_mutex_unlock(&sLock);
     refresh_state(false);
+}
+
+// notes §11: Quit first, then the others in the enum's order; none is lost to a later one. Under sLock.
+static tCommand next_command(void) {
+    tCommand command = eCommandRefresh;
+
+    if (sPending & (1u << eCommandQuit)) {
+        return eCommandQuit;
+    }
+
+    while (!(sPending & (1u << command))) {
+        command++;
+    }
+    return command;
 }
 
 static void * worker_main(void * unused) {
@@ -354,11 +371,11 @@ static void * worker_main(void * unused) {
 
         pthread_mutex_lock(&sLock);
 
-        while (sCommand == eCommandNone) {
+        while (sPending == 0) {
             pthread_cond_wait(&sWake, &sLock);
         }
-        command  = sCommand;
-        sCommand = eCommandNone;
+        command   = next_command();
+        sPending &= ~(1u << command);
         pthread_mutex_unlock(&sLock);
 
         if (command == eCommandQuit) {
@@ -380,7 +397,15 @@ static void * worker_main(void * unused) {
             char written[1024];
 
             if (analysis_export_csv(path, written, sizeof(written))) {
-                report("Exported half-hours.csv and months.csv to %s", written);
+                tCaseSettings     settings;
+                static tScenarios scenarios;
+
+                pthread_mutex_lock(&sLock);
+                settings = sCase;
+                pthread_mutex_unlock(&sLock);
+                scenarios_compute(&sAnalysis, &settings, &scenarios);
+                scenarios_write_csv(written, &scenarios);
+                report("Exported half-hours.csv, months.csv and scenarios.csv to %s", written);
             }
         } else if (command == eCommandExportArchive) {
             report(archive_export(path) ? "Archive exported to %s" : "Could not export the archive to %s", path);
@@ -403,9 +428,7 @@ static void * worker_main(void * unused) {
 static void post(tCommand command) {
     pthread_mutex_lock(&sLock);
 
-    if (sCommand != eCommandQuit) {
-        sCommand = command;
-    }
+    sPending |= 1u << command;
     pthread_cond_signal(&sWake);
     pthread_mutex_unlock(&sLock);
 }
@@ -431,7 +454,7 @@ void worker_snapshot(tWorkerState * out) {
 void worker_fetch(const tFetchRequest * request) {
     pthread_mutex_lock(&sLock);
 
-    if (sState.busy || sCommand == eCommandFetch) {
+    if (sState.busy || (sPending & (1u << eCommandFetch))) {
         pthread_mutex_unlock(&sLock);
         return;
     }
@@ -447,6 +470,12 @@ void worker_stop(void) {
 
 void worker_refresh(void) {
     post(eCommandRefresh);
+}
+
+void worker_set_case_settings(const tCaseSettings * settings) {
+    pthread_mutex_lock(&sLock);
+    sCase = *settings;
+    pthread_mutex_unlock(&sLock);
 }
 
 void worker_analyse(void) {

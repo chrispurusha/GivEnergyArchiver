@@ -31,7 +31,9 @@ macOS's own libcurl, SQLite and Security (Keychain).
 | `fetch.c` | GivEnergy's newest-first walk through the history, stopping at its daily limit |
 | `analysis.c` | Half hours from the raw pages; what was paid vs no battery vs no system; CSV |
 | `meFetch.c` | MyEnergi: the hub's server, the zappi, its per-minute history by UTC day |
-| `octoFetch.c` | Octopus: account, tariff rates and half-hourly meter readings, by month |
+| `octoFetch.c` | Octopus: account, tariff rates and half-hourly meter readings (electricity and gas), by month; Flexible Octopus for the baseline |
+| `ciFetch.c` | The grid's regional carbon intensity (National Grid ESO), by month |
+| `scenarios.c` | The household case study: each measure alone and together, payback, emissions |
 | `http.c`, `geApi.c` | HTTPS (libcurl), and the GivEnergy client on it |
 | `dates.c` | Local dates and month arithmetic |
 | `archive.c` | The SQLite archive: raw pages, the day ledger, request counts |

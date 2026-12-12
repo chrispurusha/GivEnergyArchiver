@@ -28,8 +28,7 @@
 
 bool me_init(const char * hubSerial, const char * apiKey);
 void me_shutdown(void);
-bool me_key_accepted(void);
-void me_on_accepted(void ( *callback )(void)); // after me_init
+bool me_key_refused(void);                     // a 401 or 403: the key is wrong or revoked
 
 // Finds the hub's server and the zappi, then fetches its per-minute history a UTC day at a time, newest first.
 // Resumable like the other walks; the hub serial is the archive's meta "myenergi_hub".

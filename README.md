@@ -26,7 +26,7 @@ You need a GivEnergy API token (portal: Account Settings, API Tokens) with the `
 account that has GivEnergy's API access.
 
 Open **GivEnergyArchiver**. On the DATA tab, press **Set Up...** in the GivEnergy section and paste the token: it is
-checked with one request and kept in your login Keychain, nowhere else. In the Octopus section, **Set Up...** asks
+kept in your login Keychain, nowhere else. In the Octopus section, **Set Up...** asks
 for your account number and API key (Octopus dashboard, personal details, API access), kept the same way. **MyEnergi**'s Set Up... asks for your hub serial and an API key (myaccount.myenergi.com), for the zappi's
 own charging records. After that **Fetch History** fetches them all, newest first; run it again to carry on. The window shows what is held and a log
 of each request.

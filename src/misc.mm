@@ -22,6 +22,28 @@
 
 #import "misc.h"
 
+// notes §4: Cocoa's text fields take Cmd-V and the rest from the Edit menu's key equivalents
+static void add_edit_menu(NSMenu * menuBar) {
+    NSMenuItem * holder;
+    NSMenu *     edit;
+
+    if ([menuBar itemWithTitle:@"Edit"] != nil) {
+        return;
+    }
+    holder         = [[NSMenuItem alloc] initWithTitle:@"Edit" action:NULL keyEquivalent:@""];
+    edit           = [[NSMenu alloc] initWithTitle:@"Edit"];
+    [edit addItemWithTitle:@"Undo" action:NSSelectorFromString(@"undo:") keyEquivalent:@"z"];
+    [[edit addItemWithTitle:@"Redo" action:NSSelectorFromString(@"redo:") keyEquivalent:@"z"]
+     setKeyEquivalentModifierMask:NSEventModifierFlagCommand | NSEventModifierFlagShift];
+    [edit addItem:[NSMenuItem separatorItem]];
+    [edit addItemWithTitle:@"Cut" action:@selector(cut:) keyEquivalent:@"x"];
+    [edit addItemWithTitle:@"Copy" action:@selector(copy:) keyEquivalent:@"c"];
+    [edit addItemWithTitle:@"Paste" action:@selector(paste:) keyEquivalent:@"v"];
+    [edit addItemWithTitle:@"Select All" action:@selector(selectAll:) keyEquivalent:@"a"];
+    holder.submenu = edit;
+    [menuBar addItem:holder];
+}
+
 void setup_main_menu(void) {
     NSMenu * menuBar = [[NSApplication sharedApplication] mainMenu];
 
@@ -29,6 +51,7 @@ void setup_main_menu(void) {
         menuBar = [[NSMenu alloc] init];
         [[NSApplication sharedApplication] setMainMenu:menuBar];
     }
+    add_edit_menu(menuBar);
 }
 
 bool ask_token_dialog(char * out, size_t outSize) {   // notes §1
@@ -38,8 +61,8 @@ bool ask_token_dialog(char * out, size_t outSize) {   // notes §1
 
     alert.messageText                  = @"GivEnergy API token";
     alert.informativeText              = @"Paste a token made on the GivEnergy portal (Account Settings > API Tokens), with the "
-                                         @"api:inverter scopes.\n\nIt is checked with one request, then kept in your login "
-                                         @"Keychain - nowhere else.";
+                                         @"api:inverter scopes.\n\nIt is kept in your login Keychain - "
+                                         @"nowhere else.";
     alert.accessoryView                = field;
     [alert addButtonWithTitle:@"Use Token"];
     [alert addButtonWithTitle:@"Cancel"];
@@ -94,16 +117,15 @@ bool ask_octopus_dialog(bool older, char * account, size_t accountSize, char * k
         return account_key_dialog(@"Octopus Energy: Older Account",
                                   @"An Octopus account from before a change (a new account number, or another login), "
                                   @"with the API key that belongs to it, for readings the current account does not "
-                                  @"give.\n\nThe key is checked with one request, then kept in your login Keychain - "
-                                  @"nowhere else.",
+                                  @"give.\n\nThe key is kept in your login Keychain - nowhere else.",
                                   @"Older account number (A-XXXXXXXX)",
                                   @"Its API key",
                                   account, accountSize, key, keySize);
     }
     return account_key_dialog(@"Octopus Energy",
                               @"Your account number and API key let GivEnergyArchiver read your smart meter's half-hourly "
-                              @"readings and your tariff history.\n\nThe key is checked with one request, then kept in your "
-                              @"login Keychain - nowhere else.",
+                              @"readings and your tariff history.\n\nThe key is kept in your login "
+                              @"Keychain - nowhere else.",
                               @"Account number (A-XXXXXXXX, on your bill)",
                               @"API key (Octopus dashboard: Personal details > Developer settings)",
                               account, accountSize, key, keySize);
@@ -113,11 +135,54 @@ bool ask_myenergi_dialog(char * hub, size_t hubSize, char * key, size_t keySize)
     return account_key_dialog(@"MyEnergi",
                               @"Your hub's serial number and an API key let GivEnergyArchiver read your zappi's charging "
                               @"history, minute by minute.\n\nMake the key at myaccount.myenergi.com (Products, Advanced, "
-                              @"generate API key; it is shown once, and replaces any earlier key). It is checked with one "
-                              @"request, then kept in your login Keychain - nowhere else.",
+                              @"generate API key; it is shown once, and replaces any earlier key). It is kept in your login "
+                              @"Keychain - nowhere else.",
                               @"Hub serial number (on the hub, or in the myenergi app)",
                               @"API key (myaccount.myenergi.com)",
                               hub, hubSize, key, keySize);
+}
+
+// notes §5: one labelled number field per figure
+bool ask_case_settings(double * values, const char *const * labels, int count) {
+    NSAlert *                       alert  = [[NSAlert alloc] init];
+    NSMutableArray<NSArray *> *     rows   = [NSMutableArray array];
+    NSMutableArray<NSTextField *> * fields = [NSMutableArray array];
+    NSGridView *                    grid;
+    bool                            ok     = false;
+
+    for (int i = 0; i < count; i++) {
+        NSTextField * label = [NSTextField labelWithString:[NSString stringWithUTF8String:labels[i]]];
+        NSTextField * field = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 0, 110, 22)];
+
+        field.stringValue                                        = [NSString stringWithFormat:@"%g", values[i]];
+        field.alignment                                          = NSTextAlignmentRight;
+        [field.widthAnchor constraintEqualToConstant:110].active = YES;
+        [fields addObject:field];
+        [rows addObject:@[label, field]];
+    }
+
+    grid                               = [NSGridView gridViewWithViews:rows];
+    grid.rowSpacing                    = 6;
+    grid.columnSpacing                 = 12;
+    [grid setFrameSize:grid.fittingSize];
+    alert.messageText                  = @"Case Study Settings";
+    alert.informativeText              = @"The household's own figures for the SCENARIOS tab. They are kept in this Mac's "
+                                         @"preferences, not in the archive. Leave a figure at 0 where it does not apply.";
+    alert.accessoryView                = grid;
+    [alert addButtonWithTitle:@"Save"];
+    [alert addButtonWithTitle:@"Cancel"];
+    alert.window.initialFirstResponder = fields.firstObject;
+
+    if ([alert runModal] == NSAlertFirstButtonReturn) {
+        for (int i = 0; i < count; i++) {
+            NSString * text = [fields[i].stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+
+            values[i] = (text.length > 0) ? fmax(0.0, text.doubleValue) : 0.0;
+        }
+
+        ok = true;
+    }
+    return ok;
 }
 
 void reveal_in_finder(const char * path) {

@@ -14,7 +14,8 @@ followed only to one of those two hosts, so a page cannot send the key elsewhere
 
 `GET accounts/{number}/` is stored whole on every run (it is one request, and the agreements change when the
 tariff does). From it: each property's electricity meter points, each with its MPAN, `is_export`, meter serials and
-agreements. A meter point's earliest agreement is the floor of its meters' walks. Gas is left out.
+agreements. A meter point's earliest agreement is the floor of its meters' walks. Gas meter points are read the
+same way (§8).
 
 ## 3. Rates by month, without the key
 
@@ -48,3 +49,20 @@ second slot (`OCTO_OLDER`): account number in meta `octopus_account_older`, key 
 `octopus-api-key-older`. Its months are keyed `<account>:<mpan>/<serial>`, so that months the current account found
 empty are still asked of it; a month the current account already holds complete is skipped. The analysis takes one
 reading a half hour whichever account gave it (`an_oct` groups by slot), so an overlap is not counted twice.
+
+## 8. Gas (2026-12-12)
+
+The account's `gas_meter_points` are read like the electricity ones: the MPRN in place of the MPAN, its meters and
+agreements. Readings go to `octopus-gas` by month (`/gas-meter-points/{mprn}/meters/{serial}/consumption/`), and a
+gas tariff's rates (`/products/{p}/gas-tariffs/{t}/standard-unit-rates/` and `standing-charges/`) to
+`octopus-rates` beside the electricity ones. The readings are stored as the meter gives them: a SMETS2 meter reports
+cubic metres, a SMETS1 kWh, and nothing in the answer says which (`analysis.c` notes §10 decides).
+
+## 9. The baseline tariff (2026-12-12)
+
+The case study's baseline is a year on a plain tariff with no panels or battery. Flexible Octopus
+(`VAR-22-11-01`), the variable tariff that follows the price cap, is that tariff; its unit rates and standing
+charges, electricity and gas, for the household's region (the letter at the end of its own tariff codes, kept in
+meta `octopus_region`) are public, and each list's whole history since November 2022 fits one page. So all four are
+fetched afresh on every run (four requests, no key) into `octopus-baseline`, keyed `E/standard-unit-rates`,
+`E/standing-charges`, `G/...`.

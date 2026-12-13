@@ -57,6 +57,7 @@ typedef struct {
     int    regDays[3];        // ... days of the month they span
     double billKwh[3];        // notes §14: the kWh on the bills, spread by day - import, export, gas
     int    billDays[3];       // ... days of the month billed
+    double publicChargePence; // notes §16: public charging on the bills that month
     double petrolPence;       // notes §15: the UK's mean pump price that month, pence a litre; 0 when not held
 } tAnalysisMonth;
 
@@ -108,6 +109,9 @@ typedef struct {
     double gasElecBasePence;  // the same kWh of electricity at the baseline rate, then (heat pump)
     double gasElecPence;      // ... at the actual import rate
     double gasGrams;          // the same kWh of electricity's emissions
+    double houseTariffPence;  // scenarios notes §8: the house (no car) all imported, at the actual import rate
+    double exportGrams;       // scenarios notes §10: the grid emissions the export displaced
+    double carGridGrams;      // the car's grid charging's emissions
 } tCaseMonth;
 
 // Standing charges over the case year, pence (notes §11).

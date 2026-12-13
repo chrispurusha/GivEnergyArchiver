@@ -51,7 +51,6 @@ typedef struct {
     char            coverageFrom[11];   // the first day of `coverage`
     int             requestsToday;
     long            geResumeAt;         // when GivEnergy's daily limit lifts, 0 when not limited
-    tArchiveSummary flows;
     tArchiveSummary points;
     char            octoAccount[24];    // "" until Octopus is set up
     bool            haveOctoKey;

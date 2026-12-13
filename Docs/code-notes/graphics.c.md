@@ -154,6 +154,9 @@ no half hours. On DATA the Octopus bar is teal on days between two import readin
 
 ## 20. The combined saving (2026-12-12)
 
+Since 2026-12-13 the line is the total with five parts (`scenarios.c` notes §8): "In all, ... cheap tariffs,
+solar and battery, export, EV, standing charges". The first version below is kept for the record.
+
 SCENARIOS says in one line what solar, battery and EV save together against the baseline, and what that is made
 of: the solar and battery's saving, the EV's (petrol for the same miles against what the charging cost), and the
 rest, which is what they save at once beyond the two alone, together with the difference between the owner's tariff
@@ -169,3 +172,33 @@ the last year's. `GE_SCROLL` scrolls this list too, for a picture.
 
 SCENARIOS' payback line gives the system's cost, yearly saving and years, then each part's years where its cost
 is set (`scenarios.c` notes §7). Settings has the three costs and the whole-install figure.
+
+## 23. Screenshot button (2026-12-13)
+
+A Screenshot button at the right of the tabs saves the app's own window, as drawn after the next frame, to the
+Desktop as `GivEnergyArchiver <TAB> <date> at <time>.png`, and says so in the log (through `worker_log`, since
+`report()` may touch the archive, which is the worker's). Identifiers are hidden in it when they are on screen.
+
+## 24. What the screenshot did, by the button (2026-12-13)
+
+The first press of Screenshot seemed to do nothing: the outcome went only to the log, which is on DATA, and macOS
+may first ask whether the app may use the Desktop. Now a short note left of the button says "Saved to the Desktop"
+or "Not saved: <reason>" for six seconds, and the log keeps the line. The note is set after the picture is taken,
+so it is never in it.
+
+## 25. Buttons act on release and show when held (2026-12-13)
+
+Shaded Look is on (`set_dial_style`), as in G2Alike: raised buttons that are drawn pushed in while the mouse is held
+on them. A button acts when the mouse is released on it, having been pressed on it; sliding off before releasing
+cancels, as on the Mac. `face()` draws every button and tab this way; `hit()` is the release test.
+
+## 26. The backdoor (2026-12-13)
+
+A file-driven command channel for tests, after EmuUtility's: off unless `GIVENERGYARCHIVER_BACKDOOR` names an
+absolute folder, so a normal launch is untouched. Each tick reads the first line of `<folder>/ge_cmd.txt`, removes
+the file and writes the whole answer to `<folder>/ge_result.txt` (written aside and renamed, so a reader never sees
+half). Mouse commands go through the same handlers as the real mouse, in window units (half the screenshot's
+pixels); `BUTTON` finds a button by its label among those drawn in the last frame (exact first, then part of the
+label; the first of the three "Set Up..." is GivEnergy's), and `STATE` lists them with the press state and the last
+log lines. `SCREENSHOT` is answered after the next frame is drawn. With the variable set the loop wakes ten times a
+second instead of twice.

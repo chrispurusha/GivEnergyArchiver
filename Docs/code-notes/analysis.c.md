@@ -29,7 +29,7 @@ subtracted; a total that goes down has been reset, and its value is the half hou
 The highest, not the last (2026-12-12): the inverter's clock sometimes resets the totals a few seconds before
 midnight, so a day's page can end with a point at 23:59 reading 0. Taking the last point lost the whole 23:30
 half hour on those days, about one day in five in the owner's November 2026, and that is when Intelligent Octopus
-Go starts the car: up to 1.5 kWh a day, found by comparing GivEnergy's grid import with the Octopus meter. Energy flows, where they have been fetched,
+Go starts the car: up to 1.5 kWh a day, found by comparing GivEnergy's grid import with the Octopus meter. Energy flows, where an archive holds them (no longer fetched: `fetch.c` notes §5),
 fill half hours the data points do not cover: home is PV-to-home + grid-to-home + battery-to-home, solar is
 PV-to-home + PV-to-battery + PV-to-grid. Where both sources cover a half hour, GivEnergy's grid import agrees with
 Octopus's meter to within a few percent.
@@ -126,3 +126,7 @@ bills when the readings do not span the month. `months.csv` gains the billed col
 
 `add_petrol()` puts each month's mean UK pump price (`fuelFetch.c` notes §2) into `petrolPence`, for the case
 study's petrol car (`scenarios.c` notes §6).
+
+## 16. Public charging (2026-12-13)
+
+Each month's public charging (`octoFetch.c` notes §13) is copied into `publicChargePence` with the bills.

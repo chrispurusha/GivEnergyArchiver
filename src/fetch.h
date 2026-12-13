@@ -39,7 +39,7 @@ time_t fetch_resume_at(void);
 // Finds the inverter serial and commission date and keeps them in the archive. One request.
 bool fetch_discover(const tFetchOptions * options);
 
-// Newest first, back to the commission date: energy flows by month, then data points by day. Stops when
+// Newest first, back to the commission date: data points by day (energy flows were dropped: notes §5). Stops when
 // GivEnergy's daily limit is reached (it says until when) or the API refuses; the next run carries on where this one stopped.
 bool fetch_history(const tFetchOptions * options);
 

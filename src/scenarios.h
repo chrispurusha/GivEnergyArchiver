@@ -35,6 +35,7 @@ typedef struct {
     double mpg;                 // the petrol car the EV is compared with (UK gallons)
     double evMilesPerKwh;
     double annualMiles;         // 0: from the car's kWh and evMilesPerKwh
+    double publicPencePerKwh;   // notes §9: to turn public charging's cost into kWh
     double heatPumpCop;         // seasonal
     double boilerEfficiency;
     double farmPounds;          // shares in a community solar farm
@@ -90,6 +91,16 @@ typedef struct {
     double    farmPaybackYears;
     double    petrolPence;         // notes §6: pence a litre used, the year's pump prices weighted by charging
     bool      petrolFromPrices;    // false: the setting, for want of pump prices
+    double    publicPence;         // notes §9: public charging on the bills over the year
+    double    publicKwh;           // ... estimated from publicPencePerKwh
+    double    kgSystem;            // notes §10: the CO2 saving's parts, kg a year: solar and battery, less bought
+    double    kgExport;            // the grid emissions the export displaced
+    double    kgEv;                // petrol against the charging's
+    double    partTariff;          // notes §8: the total saving's parts, pence a year: your tariffs against the plain ones
+    double    partSystem;          // solar and battery: less bought, on your tariff
+    double    partExport;          // what the export earned
+    double    partEv;              // petrol against charging
+    double    partStanding;        // standing charges, yours against the plain tariffs
     double    petrolKg;            // a year's petrol for the car's miles, kg CO2
     double    evKg;                // the car's charging, kg CO2 at the grid's intensity each half hour
     tScenario scenarios[eScenarioCount];

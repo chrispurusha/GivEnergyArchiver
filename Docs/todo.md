@@ -12,7 +12,6 @@ One line per item. Plan and reasoning are in `design.md`.
 - Install the current build (hide identifiers, MyEnergi history floor); the installed one predates them
 - MyEnergi: check the walk now stops at 2023-08-23 after three refused runs, and says so
 - Check View > Hide Identifiers masks every serial and account number, the log included
-- Check energy flows now work with `YYYY-MM-DD hh:mm` times; if still refused, read GivEnergy's message in the log
 - Check `data-points` accepts `pageSize` 1500 (one request a day); falls back to 300 if not
 - Note the logged `X-RateLimit-*` headers; the daily cap was hit at 336 requests on 2026-12-12
 - Check the new day/night rate fetch for the Intelligent Octopus Go tariffs on a real run
@@ -41,3 +40,4 @@ One line per item. Plan and reasoning are in `design.md`.
 
 - Car charging before the zappi's history starts: estimates guided by the household's own notes
 - `do-release` like the siblings once there is something to hand out
+- More tabs with graphs

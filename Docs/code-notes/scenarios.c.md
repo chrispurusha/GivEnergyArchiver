@@ -66,3 +66,35 @@ against the baseline. The panels and inverter (the inverter goes with the solar,
 set against the solar's saving alone ("Solar only"), and the battery against what it adds on top ("Solar +
 battery" less "Solar only"). The parts' paybacks need not add up to the whole: the solar alone is reckoned on the
 plain tariff, the system on the owner's own.
+
+## 8. The total and its parts (2026-12-13)
+
+The total saving is the baseline (plain tariffs, no solar or battery, a petrol car) less what the household pays
+now. It is split into five parts that add up to it exactly:
+
+- **Cheap tariffs:** the house's electricity (no car) all bought at the actual import rates rather than the plain
+  one (`houseTariffPence`), and the gas at its actual rate rather than the plain one.
+- **Solar and battery:** less bought: that same all-bought figure less what the house's import actually cost.
+- **Export:** what the export earned, at the actual export rate.
+- **EV:** petrol for the same miles less what the car's grid charging cost; its solar is free here, since what that
+  solar would have earned is in the house's figure.
+- **Standing charges:** the plain tariffs' less the actual.
+
+The farm and heat pump are not in it: they are what-ifs, not what the household has. Public charging (Electroverse,
+on the bills) is not counted on either side yet.
+
+## 9. Public charging (2026-12-13)
+
+The year's public charging is added to the EV's cost in the EV and Now rows, and so taken off the EV's part of the
+total. The bills give no kWh, so its kWh are estimated at an assumed public rate (a setting, 70p by default); those
+kWh add to the miles (and so to the petrol car's litres in the baseline) and to the EV's emissions, at the year's
+mean grid intensity. For the owner's year the miles from the charging, home and public, came within a few per cent
+of two MOT odometer readings a year apart, which bears out the miles per kWh setting.
+
+## 10. The CO2 saving in parts (2026-12-13)
+
+Like the money (§8), the CO2 saving against the baseline is split into parts that add up to it exactly, each at the
+grid's intensity in the half hour: solar and battery (the house's grid import avoided), export (the grid
+emissions the exported kWh displaced) and the EV (petrol for the same miles, less the grid charging's emissions and
+the public charging's at the year's mean intensity). The car's solar counts with solar and battery, as in the
+money. Tariffs have no part: the same kWh, whatever they cost.

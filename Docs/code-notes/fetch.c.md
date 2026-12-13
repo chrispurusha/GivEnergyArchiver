@@ -28,17 +28,12 @@ needs, 403 a token without the scope (or an endpoint for approved actors only). 
 on until 14 empty days in a row, taken as the start of the history. Two weeks clears an ordinary outage of the
 dongle without spending much of a day's allowance on nothing.
 
-## 5. Energy flows, a month per request
+## 5. Energy flows (removed 2026-12-13)
 
-`energy-flows` is not paginated and states no range limit, so one POST with grouping 0 (half-hourly) covers a
-month: under 60 requests for the whole history, done before the data points. Times are the inverter's local time,
-written `YYYY-MM-DD hh:mm`: the first version sent bare dates, every month was refused, and nothing said so but a
-log line - and since nothing was recorded, every run asked for every month again. Now the first refusal ends the
-walk for the run (the data points carry on) and the log shows GivEnergy's own message (§8). The walk no longer
-needs the commission date either: it goes back until three months in a row come back empty. Whether `end_time` is
-inclusive is not documented; the request runs from the first of the month to the first of the next, and analysis
-keeps one value per `start_time`. The endpoint is marked deprecated (moving to the site), so its answers are worth having while it
-lasts. The current month is fetched again on every run until it is over.
+`energy-flows` would have given the whole history's half hours at a month a request. GivEnergy refused every
+request, complaining of the date format, and marks the endpoint deprecated, so the request was taken out
+(2026-12-13). The data points alone fill the history, a day a request; the analysis still reads any energy-flows
+pages an archive happens to hold.
 
 ## 6. Stopping from the window
 

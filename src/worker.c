@@ -159,7 +159,6 @@ static void refresh_state(bool checkToken) {
 
     if (archive_get_meta("inverter_serial", fresh.serial, sizeof(fresh.serial))) {
         archive_get_meta("commission_date", fresh.commissioned, sizeof(fresh.commissioned));
-        archive_summary(GE_KIND_ENERGY_FLOWS, fresh.serial, &fresh.flows);
         archive_summary(GE_KIND_DATA_POINTS, fresh.serial, &fresh.points);
         snprintf(fresh.coverageFrom, sizeof(fresh.coverageFrom), "%s",
                  (fresh.commissioned[0] != '\0') ? fresh.commissioned : fresh.points.oldest);

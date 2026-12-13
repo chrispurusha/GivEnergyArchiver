@@ -56,6 +56,14 @@ macOS's own libcurl, SQLite and Security (Keychain).
   re-fetch a complete day the archive already holds; send nothing until the limit lifts, and resume then.
 - **Never commit or push**; the owner does.
 
+## Driving the app in a test
+
+Launch the built app with `GIVENERGYARCHIVER_BACKDOOR=<absolute folder>` (and `HOME` pointing at a scratch copy
+whose prefs have `hideIdentifiers=1`). Write one command to `<folder>/ge_cmd.txt`; the answer appears in
+`<folder>/ge_result.txt` and the command file is removed. `HELP` lists the commands: `STATE`, `TAB`, `BUTTON <label>
+[down|up]`, `CLICK|DOWN|UP|MOVE x y`, `SCROLL`, `SCREENSHOT /path.png`, `QUIT`. Without the variable it does
+nothing. See `Docs/code-notes/graphics.c.md` §26.
+
 ## Comments live in the docs
 
 Code carries short comments only. Longer explanations go in a numbered section of `Docs/code-notes/<file>.md`,

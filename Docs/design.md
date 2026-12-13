@@ -76,8 +76,7 @@ The archive holds the household's own data. It is never in the repository.
 
 1. **Discover** (first run): `communication-device` gives the inverter serial and the commission date - the floor
    of the history. One request.
-2. **Energy flows**, a month per request, half-hourly, from this month back to the commission month. Under 60
-   requests for several years, so the whole history's shape is there early, while the endpoint lasts.
+2. ~~Energy flows~~, dropped 2026-12-13: GivEnergy refused every request (`code-notes/fetch.c.md` §5).
 3. **Data points**, a day at a time from yesterday back to the commission date, every page of each day.
 
 A run stops cleanly when GivEnergy's daily limit is reached (a long 429), or when the API refuses the token; the next run

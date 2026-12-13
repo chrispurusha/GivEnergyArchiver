@@ -33,6 +33,7 @@ void case_settings_defaults(tCaseSettings * settings) {   // notes §1: typical 
     settings->petrolPencePerLitre = 140.0;
     settings->mpg                 = 45.0;
     settings->evMilesPerKwh       = 3.5;
+    settings->publicPencePerKwh   = 70.0;
     settings->heatPumpCop         = 3.0;
     settings->boilerEfficiency    = 0.9;
 }
@@ -44,7 +45,7 @@ double scenario_total_pence(const tScenario * scenario) {
 // The year's sums: each month scaled to its whole length by its own coverage (notes §2).
 typedef struct {
     double home, house, solar, imp, exp, car, carGrid, carSolar, soloImp, soloExp;
-    double baseP, soloP, housePaidP, paidP, exportP, carGridP, carSolarP;
+    double expG, carGridG, baseP, tariffP, soloP, housePaidP, paidP, exportP, carGridP, carSolarP;
     double houseG, soloG, housePaidG, carG, netG, ciSum;
     int    ciN;
     double gas, gasP, gasBaseP, gasElecBaseP, gasElecP, gasG;
@@ -77,6 +78,9 @@ static void add_year(const tAnalysis * analysis, tScenarios * out, tYearSums * y
             y->baseP      += c->baseElecPence * k;
             y->soloP      += c->soloPence * k;
             y->housePaidP += c->housePaidPence * k;
+            y->tariffP    += c->houseTariffPence * k;
+            y->expG       += c->exportGrams * k;
+            y->carGridG   += c->carGridGrams * k;
             y->paidP      += c->paidPence * k;
             y->exportP    += c->exportPence * k;
             y->carGridP   += c->carGridPence * k;
@@ -107,9 +111,9 @@ static void add_year(const tAnalysis * analysis, tScenarios * out, tYearSums * y
 // notes §2: months short of twelve stand for the year, each kind by its own count
 static void scale_year(tYearSums * y, double e, double g) {
     double * elec[] = {
-        &y->home,   &y->house, &y->solar,      &y->imp,   &y->exp,     &y->car,      &y->carGrid,   &y->carSolar, &y->soloImp, &y->soloExp,
-        &y->baseP,  &y->soloP, &y->housePaidP, &y->paidP, &y->exportP, &y->carGridP, &y->carSolarP,
-        &y->houseG, &y->soloG, &y->housePaidG, &y->carG,  &y->netG
+        &y->home,   &y->house,    &y->solar,      &y->imp,     &y->exp,   &y->car,        &y->carGrid, &y->carSolar, &y->soloImp,  &y->soloExp,
+        &y->expG,   &y->carGridG, &y->baseP,      &y->tariffP, &y->soloP, &y->housePaidP, &y->paidP,   &y->exportP,  &y->carGridP, &y->carSolarP,
+        &y->houseG, &y->soloG,    &y->housePaidG, &y->carG,    &y->netG
     };
     double * gas[]  = {&y->gas, &y->gasP, &y->gasBaseP, &y->gasElecBaseP, &y->gasElecP, &y->gasG};
 
@@ -149,6 +153,19 @@ static void petrol_price(const tAnalysis * analysis, const tCaseSettings * setti
                                                                                  : settings->petrolPencePerLitre;
 }
 
+// notes §9: public charging on the bills over the case year, and the kWh it bought at the assumed rate
+static void public_charging(const tAnalysis * analysis, const tCaseSettings * settings, tScenarios * out) {
+    for (int i = 0; i < analysis->count; i++) {
+        const tAnalysisMonth * m = &analysis->months[i];
+
+        if (strcmp(m->month, out->from) >= 0 && strcmp(m->month, out->to) <= 0) {
+            out->publicPence += m->publicChargePence;
+        }
+    }
+
+    out->publicKwh = (settings->publicPencePerKwh > 0.0) ? out->publicPence / settings->publicPencePerKwh : 0.0;
+}
+
 static tScenario * set(tScenarios * out, tScenarioId id, const char * name, const char * note) {
     tScenario * s = &out->scenarios[id];
 
@@ -162,7 +179,7 @@ static tScenario * set(tScenarios * out, tScenarioId id, const char * name, cons
 bool scenarios_compute(const tAnalysis * analysis, const tCaseSettings * settings, tScenarios * out) {
     const tCaseYear * cy = &analysis->caseYear;
     tYearSums         y;
-    double            litres, petrolP, petrolKg, gasKg, hpFactor, credit, carRate, saving;
+    double            litres, petrolP, petrolKg, publicKg, gasKg, hpFactor, credit, carRate, saving;
     tScenario *       s;
 
     memset(out, 0, sizeof(*out));
@@ -180,13 +197,16 @@ bool scenarios_compute(const tAnalysis * analysis, const tCaseSettings * setting
     out->homeKwh                 = y.home;
     out->solarKwh                = y.solar;
     out->selfSufficiency         = (y.home > 0.0) ? fmax(0.0, 1.0 - y.imp / y.home) : 0.0;
-    out->miles                   = (settings->annualMiles > 0.0) ? settings->annualMiles : y.car * settings->evMilesPerKwh;
+    public_charging(analysis, settings, out);
+    out->miles                   = (settings->annualMiles > 0.0) ? settings->annualMiles
+                                                                 : (y.car + out->publicKwh) * settings->evMilesPerKwh;
     litres                       = (settings->mpg > 0.0) ? out->miles / settings->mpg * LITRES_PER_GALLON : 0.0;
     petrol_price(analysis, settings, out);
     petrolP                      = litres * out->petrolPence;
     petrolKg                     = litres * PETROL_KG_PER_LITRE;
     out->petrolKg                = petrolKg;
-    out->evKg                    = y.carG / 1000.0;
+    publicKg                     = out->publicKwh * out->meanIntensity / 1000.0;
+    out->evKg                    = y.carG / 1000.0 + publicKg;
     gasKg                        = y.gas * GAS_KG_PER_KWH;
     hpFactor                     = (settings->heatPumpCop > 0.0) ? settings->boilerEfficiency / settings->heatPumpCop : 0.0;
     credit                       = (settings->farmCreditPence > 0.0) ? settings->farmCreditPence : (y.exp > 0.0) ? y.exportP / y.exp : 0.0;
@@ -225,11 +245,11 @@ bool scenarios_compute(const tAnalysis * analysis, const tCaseSettings * setting
 
     s                            = set(out, eScenarioEv, "EV only", "plain tariff for the house; the car's kWh at what charging cost");
     s->homePence                 = y.baseP + y.gasBaseP;
-    s->carPence                  = y.car * carRate;
+    s->carPence                  = y.car * carRate + out->publicPence;
     s->standingPence             = cy->baseElec + cy->baseGas;
     s->elecKwh                   = y.house + y.car;
     s->gasKwh                    = y.gas;
-    s->kgCo2                     = (y.houseG + y.carG) / 1000.0 + gasKg;
+    s->kgCo2                     = (y.houseG + y.carG) / 1000.0 + publicKg + gasKg;
     s->available                 = out->haveBaseline && y.car > 0.0;
 
     s                            = set(out, eScenarioHeatPump, "Heat pump only", "modelled: the gas's heat from electricity at the plain tariff");
@@ -253,20 +273,20 @@ bool scenarios_compute(const tAnalysis * analysis, const tCaseSettings * setting
 
     s                            = set(out, eScenarioFitted, "Now: solar, battery, EV", "what you have now, as metered; gas at your tariff");
     s->homePence                 = y.housePaidP + y.gasP;
-    s->carPence                  = y.carGridP + y.carSolarP;
+    s->carPence                  = y.carGridP + y.carSolarP + out->publicPence;
     s->standingPence             = cy->elec + cy->gas;
     s->elecKwh                   = y.imp;
     s->exportKwh                 = y.exp;
     s->gasKwh                    = y.gas;
-    s->kgCo2                     = y.netG / 1000.0 + gasKg;
+    s->kgCo2                     = y.netG / 1000.0 + gasKg + publicKg;
 
     s                            = set(out, eScenarioFittedHeatPump, "Now + heat pump", "what you have now, with the gas's heat from electricity at your tariff");
     s->homePence                 = y.housePaidP + y.gasElecP * hpFactor;
-    s->carPence                  = y.carGridP + y.carSolarP;
+    s->carPence                  = y.carGridP + y.carSolarP + out->publicPence;
     s->standingPence             = cy->elec;
     s->elecKwh                   = y.imp + y.gas * hpFactor;
     s->exportKwh                 = y.exp;
-    s->kgCo2                     = (y.netG + y.gasG * hpFactor) / 1000.0;
+    s->kgCo2                     = (y.netG + y.gasG * hpFactor) / 1000.0 + publicKg;
     s->available                 = out->monthsGas > 0;
 
     out->scenarios[eScenarioAll] = out->scenarios[eScenarioFittedHeatPump];
@@ -278,6 +298,17 @@ bool scenarios_compute(const tAnalysis * analysis, const tCaseSettings * setting
     s->available                 = out->scenarios[eScenarioFittedHeatPump].available && settings->farmKwhPerYear > 0.0;
 
     saving                       = scenario_total_pence(&out->scenarios[eScenarioBaseline]) - scenario_total_pence(&out->scenarios[eScenarioSolarBattery]);
+
+    // notes §8: the total against the baseline, in four parts that add up to it exactly
+    out->partTariff              = (y.baseP - y.tariffP) + (y.gasBaseP - y.gasP);
+    out->partExport              = y.exportP;
+    out->partSystem              = y.tariffP - y.housePaidP - y.exportP - y.carSolarP; // less bought
+    out->partEv                  = petrolP - y.carGridP - out->publicPence;            // the car's solar is free here, its export value counted above
+    // notes §10: the CO2 saving in parts that add up to it exactly
+    out->kgSystem                = (y.houseG - y.housePaidG - y.expG - (y.carG - y.carGridG)) / 1000.0;
+    out->kgExport                = y.expG / 1000.0;   // the car's solar is in kgSystem, as the money's is
+    out->kgEv                    = petrolKg - y.carGridG / 1000.0 - publicKg;
+    out->partStanding            = (cy->baseElec + cy->baseGas) - (cy->elec + cy->gas);
 
     // notes §7: the whole system, and its parts where their costs are given
     out->systemPounds            = settings->solarPounds + settings->inverterPounds + settings->batteryPounds;

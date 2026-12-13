@@ -111,3 +111,10 @@ set.
 reversed charges are skipped. Each charge's kWh is spread evenly over its days, both ends included. Where two
 charges cover the same day, the later posted one wins, so a re-bill replaces what it corrects. Where both exist the
 billed months agree with the readings.
+
+## 13. Public charging on the bills (2026-12-13)
+
+The bills query now takes every transaction, not only energy charges, with each one's amount, so that the
+public charging Octopus bills (Electroverse: "EV Charging on Electroverse") is seen. Those charges carry no kWh;
+`octo_bill_history()` sums their amounts by the month posted into `publicPence`. Payments and the rest are stored
+with the page and ignored.

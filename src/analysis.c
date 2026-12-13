@@ -263,7 +263,7 @@ static const char * kCase     =
     "  sum(carSolar) AS carSolar, sum(max(house - solar, 0)) AS soloImp, sum(max(solar - house, 0)) AS soloExp,"
     "  sum(house * rb) AS baseP, sum(max(house - solar, 0) * rb - max(solar - house, 0) * re) AS soloP,"
     "  sum(imp * ri - exp * re - carGrid * ri - carSolar * re) AS housePaidP, sum(imp * ri - exp * re) AS paidP,"
-    "  sum(exp * re) AS exportP,"
+    "  sum(exp * re) AS exportP, sum(house * ri) AS houseTariffP, sum(exp * ci) AS expG, sum(carGrid * ci) AS carGridG,"
     "  sum(carGrid * ri) AS carGridP, sum(carSolar * re) AS carSolarP,"
     "  sum(house * ci) AS houseG, sum((max(house - solar, 0) - max(solar - house, 0)) * ci) AS soloG,"
     "  sum((imp - carGrid - exp - carSolar) * ci) AS housePaidG, sum(car * ci) AS carG, sum((imp - exp) * ci) AS netG,"
@@ -277,7 +277,7 @@ static const char * kCase     =
     "  e.n, e.home, e.house, e.solar, e.imp, e.exp, e.car, e.carGrid, e.carSolar, e.soloImp, e.soloExp,"
     "  e.baseP, e.soloP, e.housePaidP, e.paidP, e.exportP, e.carGridP, e.carSolarP,"
     "  e.houseG, e.soloG, e.housePaidG, e.carG, e.netG, e.ciSum, e.ciN,"
-    "  g.n, g.kwh, g.p, g.baseP, g.elecBaseP, g.elecP, g.ciG"
+    "  g.n, g.kwh, g.p, g.baseP, g.elecBaseP, g.elecP, g.ciG, e.houseTariffP, e.expG, e.carGridG"
     " FROM ms LEFT JOIN e ON e.m = ms.m LEFT JOIN g ON g.m = ms.m ORDER BY ms.m";
 
 // notes §11: standing charges for each day of the last twelve complete months
@@ -424,6 +424,9 @@ static bool build_case(sqlite3 * db, tAnalysis * out) {
         c->gasElecBasePence = column(statement, k++);
         c->gasElecPence     = column(statement, k++);
         c->gasGrams         = column(statement, k++);
+        c->houseTariffPence = column(statement, k++);
+        c->exportGrams      = column(statement, k++);
+        c->carGridGrams     = column(statement, k++);
         out->caseCount++;
     }
     sqlite3_finalize(statement);
@@ -520,8 +523,9 @@ static void merge_registers(tAnalysis * out) {
                     out->months[i].regKwh[k]  = reg->kwh[k];
                     out->months[i].regDays[k] = reg->days[k];
                 } else {
-                    out->months[i].billKwh[k]  = reg->kwh[k];
-                    out->months[i].billDays[k] = reg->days[k];
+                    out->months[i].billKwh[k]        = reg->kwh[k];
+                    out->months[i].billDays[k]       = reg->days[k];
+                    out->months[i].publicChargePence = reg->publicPence;   // notes §16
                 }
             }
         }

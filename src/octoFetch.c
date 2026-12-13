@@ -536,9 +536,9 @@ static const char * kReadingsQuery =
 
 // notes §12: the energy charges on the bills, each with the kWh billed for its period
 static const char * kBillsQuery    =
-    "query($acc:String!,$after:String){account(accountNumber:$acc){transactions(first:100,after:$after,"
-    "transactionTypes:[ENERGY_CHARGES]){pageInfo{hasNextPage endCursor} edges{node{__typename postedDate "
-    "... on Charge{title isReversed isExport consumption{startDate endDate quantity unit}}}}}}}";
+    "query($acc:String!,$after:String){account(accountNumber:$acc){transactions(first:100,after:$after)"
+    "{pageInfo{hasNextPage endCursor} edges{node{__typename postedDate title amounts{gross} "
+    "... on Charge{isReversed isExport consumption{startDate endDate quantity unit}}}}}}}";
 
 static void fetch_bills(const char * account) {
     static char   body[4096];
@@ -878,6 +878,9 @@ typedef struct {
 typedef struct {
     tCharge charges[BILL_MAX_CHARGES];
     int     count;
+    char    publicMonth[BILL_MAX_CHARGES][8];   // notes §13: public charging, by month posted
+    double  publicPence[BILL_MAX_CHARGES];
+    int     publicCount;
 } tBillContext;
 
 static void on_bill_edge(const char * element, void * context) {
@@ -888,8 +891,23 @@ static void on_bill_edge(const char * element, void * context) {
     char           end[40]   = "";
 
     if (  c->count >= BILL_MAX_CHARGES || archive_json_int(element, "$.node.isReversed", 0) != 0
-       || !archive_json_text(element, "$.node.title", title, sizeof(title))
-       || !archive_json_text(element, "$.node.consumption.startDate", text, sizeof(text))
+       || !archive_json_text(element, "$.node.title", title, sizeof(title))) {
+        return;
+    }
+
+    if (strstr(title, "Electroverse") != NULL || strncmp(title, "EV Charging", 11) == 0) {   // notes §13
+        char posted[DATE_LENGTH] = "";
+
+        if (  c->publicCount < BILL_MAX_CHARGES && archive_json_text(element, "$.node.postedDate", posted, sizeof(posted))
+           && strlen(posted) >= 7) {
+            snprintf(c->publicMonth[c->publicCount], 8, "%.7s", posted);
+            c->publicPence[c->publicCount] = (double)archive_json_int(element, "$.node.amounts.gross", 0);
+            c->publicCount++;
+        }
+        return;
+    }
+
+    if (  !archive_json_text(element, "$.node.consumption.startDate", text, sizeof(text))
        || !archive_json_text(element, "$.node.consumption.endDate", end, sizeof(end))
        || strlen(text) < 10 || strlen(end) < 10) {
         return;
@@ -980,6 +998,14 @@ bool octo_bill_history(tRegisterHistory * out) {
 
         first[charge->kind] = (charge->first < first[charge->kind]) ? charge->first : first[charge->kind];
         last[charge->kind]  = (charge->last > last[charge->kind]) ? charge->last : last[charge->kind];
+    }
+
+    for (int i = 0; i < context.publicCount; i++) {
+        tRegisterMonth * m = month_slot(out, context.publicMonth[i]);
+
+        if (m != NULL) {
+            m->publicPence += context.publicPence[i];
+        }
     }
 
     for (int k = 0; k < OCTO_REG_KINDS; k++) {

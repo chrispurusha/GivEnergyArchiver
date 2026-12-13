@@ -53,6 +53,7 @@ bool octo_fetch(void);
 typedef struct {
     char   month[8];                 // YYYY-MM
     double kwh[OCTO_REG_KINDS];      // gas converted from m3 where the meter counts m3
+    double publicPence;              // bills only: public charging posted that month (notes §13)
     int    days[OCTO_REG_KINDS];     // days of the month between two readings
 } tRegisterMonth;
 

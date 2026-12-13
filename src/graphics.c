@@ -29,6 +29,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <errno.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -112,6 +113,20 @@ typedef enum {   // notes §6
 static const char *  kTabTitles[eTabCount] = {"DATA", "SAVINGS", "MONTHS", "CAR", "SCENARIOS"};
 static tTab          gTab;
 static tRectangle    gTabRects[eTabCount];
+static tRectangle    gShotButton;    // notes §23
+static bool          sShotWanted;
+static char          sShotNote[200]; // notes §24: what the last screenshot did, shown by the button
+static double        sShotNoteUntil;
+static bool          sMouseHeld;     // notes §25: a button is drawn pressed while held on it, acts on release
+static tCoord        sPressAt;
+static tCoord        sCursor;
+
+#define MAX_LABELLED    64             // notes §26: the backdoor's BUTTON finds a button by its label
+static struct {
+    char       label[48];
+    tRectangle rect;
+}                    sLabelled[MAX_LABELLED];
+static int           sLabelledCount;
 static char          gArchivePath[1024];
 
 // notes §13: for screenshots, the system's identifiers drawn as Xs
@@ -164,9 +179,27 @@ void app_toggle_identifiers(void) {
     synthlib_request_redraw();
 }
 
+static bool inside(tRectangle r, tCoord c);
+
+// notes §25: drawn pressed while the mouse went down on it and is still on it
+static tRectangle face(tRectangle r, tRgb colour, const char * label) {
+    tRectangle drawn;
+
+    if (sMouseHeld && inside(r, sPressAt) && inside(r, sCursor)) {
+        draw_button_next_pressed();
+    }
+    drawn = draw_button_face(mainArea, r, colour);
+
+    if ((label != NULL) && (sLabelledCount < MAX_LABELLED)) {
+        snprintf(sLabelled[sLabelledCount].label, sizeof(sLabelled[0].label), "%s", label);
+        sLabelled[sLabelledCount++].rect = r;
+    }
+    return drawn;
+}
+
 // notes §4: a button face with the label at the window's text size
 static tRectangle button(double x, double y, double w, const char * label, tRgb colour) {
-    tRectangle r = draw_button_face(mainArea, (tRectangle){{x, y}, {w, BUTTON_H}}, colour);
+    tRectangle r = face((tRectangle){{x, y}, {w, BUTTON_H}}, colour, label);
 
     text(x + (w - get_text_width(label, TEXT_H, eNoCache)) / 2.0, y + (BUTTON_H - TEXT_H) / 2.0, TEXT_H,
          contrasting_text_colour(colour), label);
@@ -390,6 +423,7 @@ static const struct {
     {"case.petrolPence",      "Petrol price if no pump prices (p/litre)",             offsetof(tCaseSettings, petrolPencePerLitre)},
     {"case.mpg",              "The petrol car's mpg",                                 offsetof(tCaseSettings, mpg)                },
     {"case.evMilesPerKwh",    "The EV's miles per kWh",                               offsetof(tCaseSettings, evMilesPerKwh)      },
+    {"case.publicPence",      "Public charging, pence a kWh (estimate)",              offsetof(tCaseSettings, publicPencePerKwh)  },
     {"case.annualMiles",      "Miles a year (0: from the kWh charged)",               offsetof(tCaseSettings, annualMiles)        },
     {"case.heatPumpCop",      "Heat pump COP over the year",                          offsetof(tCaseSettings, heatPumpCop)        },
     {"case.boilerEfficiency", "Gas boiler efficiency (0 to 1)",                       offsetof(tCaseSettings, boilerEfficiency)   },
@@ -535,10 +569,6 @@ static void draw_givenergy(void) {
              (gView.points.oldest[0] != '\0') ? " to " : "", gView.points.newest, gView.points.days[eDayPartial],
              gView.points.days[eDayEmpty]);
     text(MARGIN_X, GE_Y + 34.0, TEXT_H, kText, line);
-    snprintf(line, sizeof(line), "Energy flows (half-hourly): %d month%s held%s%s%s%s", gView.flows.days[eDayComplete],
-             plural(gView.flows.days[eDayComplete]), (gView.flows.oldest[0] != '\0') ? ", from " : "",
-             gView.flows.oldest, (gView.flows.oldest[0] != '\0') ? " to " : "", gView.flows.newest);
-    text(MARGIN_X, GE_Y + 34.0 + LINE_H, TEXT_H, kText, line);
 }
 
 static void draw_octopus(void) {
@@ -730,14 +760,23 @@ static void draw_log(double width, double height) {
     }
 }
 
-static void draw_tabs(void) {
+static void draw_tabs(double width) {
     double x = MARGIN_X;
+
+    gShotButton = face((tRectangle){{width - MARGIN_X - 100.0, TABS_Y}, {100.0, TAB_H}}, (tRgb)RGB_GREY_5, "Screenshot");
+
+    if ((sShotNote[0] != '\0') && (glfwGetTime() < sShotNoteUntil)) {   // notes §24
+        text(width - MARGIN_X - 110.0 - get_text_width(sShotNote, 11.0, eNoCache), TABS_Y + (TAB_H - 11.0) / 2.0, 11.0,
+             kDim, sShotNote);
+    }
+    text(width - MARGIN_X - 100.0 + (100.0 - get_text_width("Screenshot", 11.0, eNoCache)) / 2.0,
+         TABS_Y + (TAB_H - 11.0) / 2.0, 11.0, kText, "Screenshot");
 
     for (int i = 0; i < eTabCount; i++) {
         double w      = get_text_width(kTabTitles[i], 11.0, eNoCache) + 28.0;
         tRgb   colour = (i == (int)gTab) ? (tRgb)RGB_SECTION_PLUGIN : (tRgb)RGB_GREY_7;
 
-        gTabRects[i] = draw_button_face(mainArea, (tRectangle){{x, TABS_Y}, {w, TAB_H}}, colour);
+        gTabRects[i] = face((tRectangle){{x, TABS_Y}, {w, TAB_H}}, colour, kTabTitles[i]);
         text(x + 14.0, TABS_Y + (TAB_H - 11.0) / 2.0, 11.0, contrasting_text_colour(colour), kTabTitles[i]);
         x           += w + 6.0;
     }
@@ -1249,27 +1288,33 @@ static void draw_scenarios(double width, double height) {
         text(MARGIN_X, y, TEXT_H + 1.0, kText, line);
         y += LINE_H;
         snprintf(line, sizeof(line), "%.0f kWh of gas. Energy and charging cost %s, standing charges %s.", f->gasKwh, a, b);
+
+        if (sc.publicPence > 0.0) {   // notes §20
+            char   c[32];
+            size_t n = strlen(line);
+
+            money(c, sizeof(c), sc.publicPence, 0);
+            snprintf(line + n, sizeof(line) - n, " Public charging %s (about %.0f kWh at %.0fp).", c, sc.publicKwh,
+                     gCase.publicPencePerKwh);
+        }
         text(MARGIN_X, y, TEXT_H + 1.0, kText, line);
         y += LINE_H;
     }
 
-    if (sc.scenarios[eScenarioBaseline].available) {   // notes §20: the combined saving, and what it is made of
-        const tScenario * ev    = &sc.scenarios[eScenarioEv];
-        double            all   = base - scenario_total_pence(&sc.scenarios[eScenarioFitted]);
-        double            solar = base - scenario_total_pence(&sc.scenarios[eScenarioSolarBattery]);
-        double            car   = ev->available ? base - scenario_total_pence(ev) : 0.0;
-        char              c[32], d[32], e[32], g[32], h[32];
+    if (sc.scenarios[eScenarioBaseline].available) {   // notes §20: the total against the baseline, and its parts
+        double all = base - scenario_total_pence(&sc.scenarios[eScenarioFitted]);
+        char   c[32], d[32], e[32], g[32], h[32];
 
         money(a, sizeof(a), all, 0);
-        money(b, sizeof(b), solar, 0);
-        money(c, sizeof(c), car, 0);
-        money(d, sizeof(d), sc.scenarios[eScenarioBaseline].carPence, 0);
-        money(e, sizeof(e), ev->carPence, 0);
-        money(g, sizeof(g), all - solar - car, 0);
+        money(b, sizeof(b), sc.partTariff, 0);
+        money(c, sizeof(c), sc.partSystem, 0);
+        money(d, sizeof(d), sc.partExport, 0);
+        money(e, sizeof(e), sc.partEv, 0);
+        money(g, sizeof(g), sc.partStanding, 0);
         snprintf(h, sizeof(h), "%.0f%%", (base > 0.0) ? all / base * 100.0 : 0.0);
-        snprintf(line, sizeof(line), "Together they save %s a year (%s): solar and battery %s, the EV %s (petrol %s, "
-                 "charging %s), both at once %s.", a, h, b, c, d, e, g);
-        text(MARGIN_X, y, TEXT_H + 1.0, kPaid, line);
+        snprintf(line, sizeof(line), "In all, %s a year (%s): cheap tariffs %s, solar and battery %s, export %s, EV %s, "
+                 "standing charges %s.", a, h, b, c, d, e, g);
+        text(MARGIN_X, y, TEXT_H + 3.0, kPaid, line);
         y += LINE_H;
     }
 
@@ -1306,9 +1351,10 @@ static void draw_scenarios(double width, double height) {
         double k0 = sc.scenarios[eScenarioBaseline].kgCo2;
         double k1 = sc.scenarios[eScenarioFitted].kgCo2;
 
-        snprintf(line, sizeof(line), "Emissions: %.0f kg CO2 a year at the baseline, %.0f now (%.0f%% less); the EV %.0f "
-                 "against %.0f for petrol. Grid %.0f g/kWh. Back-up power: not configured.", k0, k1,
-                 (k0 > 0.0) ? (k0 - k1) / k0 * 100.0 : 0.0, sc.evKg, sc.petrolKg, sc.meanIntensity);
+        snprintf(line, sizeof(line), "CO2: %.0f kg a year less (%.0f%%): solar and battery %.0f, export %.0f, EV %.0f "
+                 "(%.0f against %.0f for petrol). Baseline %.0f, now %.0f; grid %.0f g/kWh.", k0 - k1,
+                 (k0 > 0.0) ? (k0 - k1) / k0 * 100.0 : 0.0, sc.kgSystem, sc.kgExport, sc.kgEv, sc.evKg, sc.petrolKg, k0, k1,
+                 sc.meanIntensity);
         text(MARGIN_X, y, TEXT_H + 1.0, kText, line);
     } else {
         text(MARGIN_X, y, TEXT_H + 1.0, kDim, "Back-up power: not configured on this system.");
@@ -1596,9 +1642,10 @@ static void render_frame(void) {
     double height = (double)get_render_height() / gGlobalGuiScale;
 
     worker_snapshot(&gView);
+    sLabelledCount = 0;
     render_backend_clear((tRgb)RGB_BACKGROUND_GREY);
     draw_header();
-    draw_tabs();
+    draw_tabs(width);
 
     if (gTab == eTabData) {
         draw_fetch_row();
@@ -1640,8 +1687,49 @@ static void screenshot_if_asked(void) {
     free(pixels);
 }
 
+// notes §23: the window's own frame, as drawn, to the Desktop
+static void save_screenshot(void) {
+    int       w      = get_render_width();
+    int       h      = get_render_height();
+    uint8_t * pixels = malloc((size_t)w * (size_t)h * 3);
+    char      path[1024];
+    char      when[32];
+    time_t    now    = time(NULL);
+    struct tm local;
+
+    localtime_r(&now, &local);
+    strftime(when, sizeof(when), "%Y-%m-%d at %H.%M.%S", &local);
+    snprintf(path, sizeof(path), "%s/Desktop/GivEnergyArchiver %s %s.png", getenv("HOME") ? getenv("HOME") : ".",
+             kTabTitles[gTab], when);
+
+    char      line[300];
+
+    if ((pixels == NULL) || !render_backend_read_pixels_rgb(0, 0, w, h, pixels)) {
+        snprintf(sShotNote, sizeof(sShotNote), "Could not read the window");
+    } else {
+        stbi_flip_vertically_on_write(1);
+        errno = 0;
+
+        if (stbi_write_png(path, w, h, 3, pixels, w * 3)) {
+            snprintf(sShotNote, sizeof(sShotNote), "Saved to the Desktop");
+        } else {   // notes §24: most likely macOS refusing the Desktop
+            snprintf(sShotNote, sizeof(sShotNote), "Not saved: %s", (errno != 0) ? strerror(errno) : "write failed");
+        }
+    }
+    snprintf(line, sizeof(line), "Screenshot %s: GivEnergyArchiver %s %s.png", sShotNote, kTabTitles[gTab], when);
+    worker_log(line);   // worker_log: report() may touch the archive
+    sShotNoteUntil = glfwGetTime() + 6.0;
+    synthlib_request_redraw();
+    free(pixels);
+}
+
 static bool inside(tRectangle r, tCoord c) {
     return c.x >= r.coord.x && c.x < r.coord.x + r.size.w && c.y >= r.coord.y && c.y < r.coord.y + r.size.h;
+}
+
+// notes §25: a button acts when released on it, having been pressed on it
+static bool hit(tRectangle r, tCoord up) {
+    return inside(r, up) && inside(r, sPressAt);
 }
 
 static void on_mouse_button(tCoord coord, tMouseButton button, int mods) {
@@ -1656,14 +1744,32 @@ static void on_mouse_button(tCoord coord, tMouseButton button, int mods) {
         if (gContextMenu.active) {
             close_context_menu();
         }
+        sMouseHeld = true;   // notes §25
+        sPressAt   = coord;
+        sCursor    = coord;
     } else if (button == mouseButtonLeftUp) {
+        bool held = sMouseHeld;
+
+        sMouseHeld = false;
+
         if ((gContextMenu.active || alert_dialog_active()) && synthlib_popups_dispatch_click(coord, button)) {
             synthlib_request_redraw();
             return;
         }
 
+        if (!held) {   // the press went to a menu or dialog
+            synthlib_request_redraw();
+            return;
+        }
+
+        if (hit(gShotButton, coord)) {   // notes §23: taken after the next frame is drawn
+            sShotWanted = true;
+            synthlib_request_redraw();
+            return;
+        }
+
         for (int i = 0; i < eTabCount; i++) {
-            if (inside(gTabRects[i], coord)) {
+            if (hit(gTabRects[i], coord)) {
                 gTab = (tTab)i;
                 synthlib_request_redraw();
                 return;
@@ -1671,20 +1777,20 @@ static void on_mouse_button(tCoord coord, tMouseButton button, int mods) {
         }
 
         if (gTab == eTabData) {
-            if (inside(gFetchButton, coord)) {
+            if (hit(gFetchButton, coord)) {
                 gView.busy ? app_stop() : app_fetch();
-            } else if (inside(gGivEnergyButton, coord)) {
+            } else if (hit(gGivEnergyButton, coord)) {
                 app_setup_givenergy();
-            } else if (inside(gOctopusButton, coord)) {
+            } else if (hit(gOctopusButton, coord)) {
                 app_setup_octopus();
-            } else if (inside(gMyEnergiButton, coord)) {
+            } else if (hit(gMyEnergiButton, coord)) {
                 app_setup_myenergi();
             }
-        } else if (gTab == eTabScenarios && inside(gSettingsButton, coord)) {
+        } else if (gTab == eTabScenarios && hit(gSettingsButton, coord)) {
             app_case_settings();
-        } else if (inside(gRecalcButton, coord)) {
+        } else if (hit(gRecalcButton, coord)) {
             app_recalculate();
-        } else if (inside(gCsvButton, coord)) {
+        } else if (hit(gCsvButton, coord)) {
             app_export_csv();
         }
     }
@@ -1692,7 +1798,11 @@ static void on_mouse_button(tCoord coord, tMouseButton button, int mods) {
 }
 
 static void on_cursor(tCoord coord) {
-    (void)coord;
+    sCursor = coord;
+
+    if (sMouseHeld) {   // notes §25: the pressed look follows the mouse on and off the button
+        synthlib_request_redraw();
+    }
 
     if (gContextMenu.active) {
         update_context_menu_hover();
@@ -1791,6 +1901,7 @@ void init_graphics(void) {
 
     glfwSetWindowSize((GLFWwindow *)synthlib_window(), TARGET_FRAME_BUFF_WIDTH / 2, TARGET_FRAME_BUFF_HEIGHT / 2);
     synthlib_load_window_and_dial_mode(TARGET_FRAME_BUFF_WIDTH, TARGET_FRAME_BUFF_HEIGHT); // notes §18
+    set_dial_style(eDialStyleShaded);                                                      // notes §25: raised buttons, pushed in while held
 
     const char * tab = getenv("GE_TAB");                                                   // notes §1: a test aid
 
@@ -1806,6 +1917,199 @@ void init_graphics(void) {
     init_font();
 }
 
+// ── Backdoor command channel (testing only), notes §26 ─────────────────────────────────────────
+static char sBackdoorShot[1024];   // a SCREENSHOT waits for the next frame
+
+static const char * backdoor_dir(void) {
+    const char * dir = getenv("GIVENERGYARCHIVER_BACKDOOR");
+
+    return ((dir != NULL) && (dir[0] == '/')) ? dir : NULL;
+}
+
+static void backdoor_path(char * out, size_t size, const char * name) {
+    snprintf(out, size, "%s/%s", backdoor_dir(), name);
+}
+
+static void backdoor_result(const char * text) {
+    char   path[1100];
+    char   temp[1100];
+    FILE * f;
+
+    backdoor_path(path, sizeof(path), "ge_result.txt");
+    snprintf(temp, sizeof(temp), "%s.part", path);
+    f = fopen(temp, "w");
+
+    if (f != NULL) {   // whole or not at all: written aside, then renamed
+        fputs(text, f);
+        fclose(f);
+        rename(temp, path);
+    }
+}
+
+static int backdoor_find(const char * label) {
+    int found = -1;
+
+    for (int i = 0; i < sLabelledCount; i++) {
+        if (strcasecmp(sLabelled[i].label, label) == 0) {
+            return i;
+        }
+
+        if ((found < 0) && (strcasestr(sLabelled[i].label, label) != NULL)) {
+            found = i;
+        }
+    }
+
+    return found;
+}
+
+static void backdoor_state(void) {
+    char   text[8192];
+    size_t used = 0;
+
+    used += (size_t)snprintf(text + used, sizeof(text) - used, "pid %d\ntab %s\nshot note %s\nheld %d at %.0f,%.0f, cursor %.0f,%.0f\nbuttons:\n",
+                             (int)getpid(), kTabTitles[gTab], sShotNote, sMouseHeld ? 1 : 0, sPressAt.x, sPressAt.y, sCursor.x,
+                             sCursor.y);
+
+    for (int i = 0; (i < sLabelledCount) && (used < sizeof(text) - 200); i++) {
+        tRectangle r = sLabelled[i].rect;
+
+        used += (size_t)snprintf(text + used, sizeof(text) - used, "  %s at %.0f,%.0f size %.0fx%.0f\n", sLabelled[i].label,
+                                 r.coord.x, r.coord.y, r.size.w, r.size.h);
+    }
+
+    used += (size_t)snprintf(text + used, sizeof(text) - used, "log:\n");
+
+    for (int i = (gView.logCount > 12) ? gView.logCount - 12 : 0; (i < gView.logCount) && (used < sizeof(text) - 200); i++) {
+        used += (size_t)snprintf(text + used, sizeof(text) - used, "  %s\n", gView.log[i]);
+    }
+
+    backdoor_result(text);
+}
+
+static void backdoor_mouse(tCoord at, const char * how) {
+    bool down = (strcmp(how, "up") != 0);
+    bool up   = (strcmp(how, "down") != 0);
+
+    on_cursor(at);
+
+    if (down) {
+        on_mouse_button(at, mouseButtonLeftDown, 0);
+    }
+
+    if (up) {
+        on_mouse_button(at, mouseButtonLeftUp, 0);
+    }
+}
+
+static void backdoor_command(char * line) {
+    char   cmd[32]   = "";
+    char   arg[1024] = "";
+    char   how[16]   = "click";
+    double x         = 0.0;
+    double y         = 0.0;
+
+    line[strcspn(line, "\r\n")] = '\0';
+    sscanf(line, "%31s %1023[^\n]", cmd, arg);
+
+    if (strcasecmp(cmd, "STATE") == 0) {
+        backdoor_state();
+    } else if (strcasecmp(cmd, "TAB") == 0) {
+        for (int i = 0; i < eTabCount; i++) {
+            if (strcasecmp(kTabTitles[i], arg) == 0) {
+                gTab = (tTab)i;
+                backdoor_result("OK\n");
+                return;
+            }
+        }
+
+        backdoor_result("ERROR: no such tab\n");
+    } else if (strcasecmp(cmd, "BUTTON") == 0) {   // BUTTON <label> [down|up]
+        char * last = strrchr(arg, ' ');
+        int    i;
+
+        if ((last != NULL) && ((strcmp(last + 1, "down") == 0) || (strcmp(last + 1, "up") == 0))) {
+            snprintf(how, sizeof(how), "%s", last + 1);
+            *last = '\0';
+        }
+        i = backdoor_find(arg);
+
+        if (i < 0) {
+            backdoor_result("ERROR: no button with that label on this tab (STATE lists them)\n");
+            return;
+        }
+        backdoor_mouse((tCoord){sLabelled[i].rect.coord.x + sLabelled[i].rect.size.w / 2.0,
+                                sLabelled[i].rect.coord.y + sLabelled[i].rect.size.h / 2.0}, how);
+        backdoor_result("OK\n");
+    } else if (  (strcasecmp(cmd, "CLICK") == 0) || (strcasecmp(cmd, "DOWN") == 0) || (strcasecmp(cmd, "UP") == 0)
+              || (strcasecmp(cmd, "MOVE") == 0)) {
+        if (sscanf(arg, "%lf %lf", &x, &y) != 2) {
+            backdoor_result("ERROR: expected '<CLICK|DOWN|UP|MOVE> x y' in window units\n");
+            return;
+        }
+
+        if (strcasecmp(cmd, "MOVE") == 0) {
+            on_cursor((tCoord){x, y});
+        } else {
+            backdoor_mouse((tCoord){x, y}, (strcasecmp(cmd, "CLICK") == 0) ? "click" : (strcasecmp(cmd, "DOWN") == 0) ? "down" : "up");
+        }
+        backdoor_result("OK\n");
+    } else if (strcasecmp(cmd, "SCROLL") == 0) {
+        on_scroll(0.0, atof(arg));
+        backdoor_result("OK\n");
+    } else if (strcasecmp(cmd, "SCREENSHOT") == 0) {   // answered once the next frame is drawn
+        if (arg[0] != '/') {
+            backdoor_result("ERROR: expected 'SCREENSHOT /absolute/path.png'\n");
+            return;
+        }
+        snprintf(sBackdoorShot, sizeof(sBackdoorShot), "%s", arg);
+    } else if (strcasecmp(cmd, "QUIT") == 0) {
+        backdoor_result("OK\n");
+        synthlib_request_quit();
+    } else {
+        backdoor_result("Commands: STATE, TAB <name>, BUTTON <label> [down|up], CLICK|DOWN|UP|MOVE x y, SCROLL dy, "
+                        "SCREENSHOT /path.png, QUIT\n");
+    }
+    synthlib_request_redraw();
+}
+
+static void backdoor_poll(void) {
+    char   path[1100];
+    char   line[1100];
+    FILE * f;
+
+    if (backdoor_dir() == NULL) {
+        return;
+    }
+    backdoor_path(path, sizeof(path), "ge_cmd.txt");
+    f = fopen(path, "r");
+
+    if (f == NULL) {
+        return;
+    }
+
+    if (fgets(line, sizeof(line), f) == NULL) {
+        line[0] = '\0';
+    }
+    fclose(f);
+    remove(path);
+    backdoor_command(line);
+}
+
+static void backdoor_screenshot(void) {
+    int       w      = get_render_width();
+    int       h      = get_render_height();
+    uint8_t * pixels = malloc((size_t)w * (size_t)h * 3);
+    bool      ok     = false;
+
+    if ((pixels != NULL) && render_backend_read_pixels_rgb(0, 0, w, h, pixels)) {
+        stbi_flip_vertically_on_write(1);
+        ok = (stbi_write_png(sBackdoorShot, w, h, 3, pixels, w * 3) != 0);
+    }
+    free(pixels);
+    sBackdoorShot[0] = '\0';
+    backdoor_result(ok ? "OK\n" : "ERROR: could not read or write the frame\n");
+}
+
 void do_graphics_loop(void) {
     GLFWwindow * win = (GLFWwindow *)synthlib_window();
 
@@ -1817,8 +2121,23 @@ void do_graphics_loop(void) {
         if (synthlib_consume_redraw()) {
             render_frame();
             screenshot_if_asked();
+
+            if (sShotWanted) {
+                sShotWanted = false;
+                save_screenshot();
+            }
+
+            if (sBackdoorShot[0] != '\0') {
+                backdoor_screenshot();
+            }
         }
-        glfwWaitEventsTimeout(0.5);
+
+        if ((sShotNote[0] != '\0') && (sShotNoteUntil > 0.0) && (glfwGetTime() >= sShotNoteUntil)) {
+            sShotNoteUntil = 0.0;   // notes §24: the note goes after a few seconds
+            synthlib_request_redraw();
+        }
+        glfwWaitEventsTimeout((backdoor_dir() != NULL) ? 0.1 : 0.5);
+        backdoor_poll();
 
         if (getenv("GE_SCREENSHOT") != NULL) {
             synthlib_request_redraw();

@@ -259,7 +259,6 @@ int main(int argc, char ** argv) {
                (resume > time(NULL)) ? " (daily limit reached)" : "");
 
         if (archive_get_meta("inverter_serial", serial, sizeof(serial))) {
-            print_summary(GE_KIND_ENERGY_FLOWS, serial);
             print_summary(GE_KIND_DATA_POINTS, serial);
         } else {
             printf("No inverter yet: run `givarchiver fetch`\n");

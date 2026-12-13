@@ -179,75 +179,6 @@ bool fetch_discover(const tFetchOptions * options) {
     return true;
 }
 
-static tCallResult fetch_energy_flows(const char * serial, const char * floor) {
-    char today[DATE_LENGTH];
-    char month[DATE_LENGTH];
-    char next[DATE_LENGTH];
-    char floorMonth[DATE_LENGTH];
-    char path[256];
-    char body[256];
-    int  emptyRun = 0;
-
-    today_local(today);
-    snprintf(month, sizeof(month), "%.7s", today);
-    snprintf(floorMonth, sizeof(floorMonth), "%.7s", (floor[0] != '\0') ? floor : "2015-01");
-
-    while (strcmp(month, floorMonth) >= 0) {
-        int         held;
-        tDayState   state = archive_day_state(GE_KIND_ENERGY_FLOWS, serial, month, &held);
-        bool        over;
-        tGeResponse response;
-        tCallResult result;
-
-        if (sStopAsked) {
-            return eCallStop;
-        }
-        snprintf(next, sizeof(next), "%s", month);
-        date_shift(next, 1, true);
-        over = (strncmp(today, next, 7) >= 0);
-
-        if (state != eDayComplete && state != eDayEmpty) {
-            snprintf(path, sizeof(path), "/inverter/%s/energy-flows", serial);
-            snprintf(body, sizeof(body),
-                     "{\"start_time\":\"%s-01 00:00\",\"end_time\":\"%s-01 00:00\",\"grouping\":0}", month,
-                     next);   // notes §5
-            result = call(path, body, &response);
-
-            if (result == eCallStop) {
-                return eCallStop;
-            }
-
-            if (result == eCallFailed) {   // notes §5: one refusal ends the walk for this run
-                report("Energy flows refused; the data points carry on.");
-                return eCallFailed;
-            }
-
-            if (strstr(response.body, "\"data\":[]") != NULL || strstr(response.body, "\"data\":{}") != NULL) {
-                archive_set_day_state(GE_KIND_ENERGY_FLOWS, serial, month, eDayEmpty, 0);
-                ge_response_free(&response);
-                report("energy flows %s: none", month);
-
-                if (++emptyRun >= 3) {   // notes §5
-                    report("Three empty months in a row: taking that as the start of the energy flows.");
-                    return eCallOk;
-                }
-                date_shift(month, -1, true);
-                continue;
-            }
-            emptyRun = 0;
-
-            if (result == eCallOk) {
-                archive_store_page(GE_KIND_ENERGY_FLOWS, serial, month, 1, response.body);
-                archive_set_day_state(GE_KIND_ENERGY_FLOWS, serial, month, over ? eDayComplete : eDayPartial, 1);
-                report("energy flows %s", month);
-                ge_response_free(&response);
-            }
-        }
-        date_shift(month, -1, true);
-    }
-    return eCallOk;
-}
-
 static tCallResult fetch_day(const char * serial, const char * date, bool * empty) {
     int       held;
     tDayState state = archive_day_state(GE_KIND_DATA_POINTS, serial, date, &held);
@@ -321,9 +252,6 @@ bool fetch_history(const tFetchOptions * options) {
     }
     archive_get_meta("commission_date", floor, sizeof(floor));
 
-    if (fetch_energy_flows(serial, floor) == eCallStop) {
-        return true;
-    }
     today_local(date);
     date_shift(date, -1, false);   // notes §1
 

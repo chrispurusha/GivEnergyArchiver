@@ -1,9 +1,8 @@
 #!/bin/zsh
 
-# To run: ./do-uncrustify
+# Formats this project's sources by SynthLib's uncrustify.cfg. SynthLib is formatted from its own folder.
 
 cd ${0:a:h}
-setopt null_glob
-for f in src/*.h src/*.c src/*.mm tools/*.c; do
-    uncrustify -c uncrustify.cfg --no-backup -q "$f"
-done
+source "${SYNTHLIB_DIR:-../SynthLib}/tools/doUncrustify.zsh"
+
+format_sources src tools

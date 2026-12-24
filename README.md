@@ -32,7 +32,7 @@ own charging records. After that **Fetch History** fetches them all, newest firs
 of each request.
 
 **SAVINGS** shows a typical year - what you paid, and what it would have cost without the battery and without the
-system - with a chart by month; **MONTHS** has the figures behind it, and **CAR** the car's charging sessions. **File > Export Analysis as CSV...** writes
+system - with a chart by month; **OVER TIME** shows the costs and savings building up month by month; **MONTHS** has the figures behind it, and **CAR** the car's charging sessions. **File > Export Analysis as CSV...** writes
 them for a spreadsheet. **File > Export Archive...** and **Import Archive...** move the archive to another Mac (it
 merges, so both can fetch); credentials are never in the file.
 

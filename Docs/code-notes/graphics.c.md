@@ -202,3 +202,28 @@ pixels); `BUTTON` finds a button by its label among those drawn in the last fram
 label; the first of the three "Set Up..." is GivEnergy's), and `STATE` lists them with the press state and the last
 log lines. `SCREENSHOT` is answered after the next frame is drawn. With the variable set the loop wakes ten times a
 second instead of twice.
+
+## 27. OVER TIME (2026-12-24)
+
+Costs and savings as they build up, from the first month with all three costs to the last. Above, three running totals
+of the energy cost: paid, without the battery, without solar or battery, in SAVINGS' colours. The tinted gaps between
+them are what the battery and the solar have saved. Below, each month's saving, stacked; a month in which the battery
+cost more than it saved goes under the line. The headline is the saving over the months shown, not since the system
+was fitted, and as a share of its cost when Settings has one.
+
+All three lines count the same half hours (`analysis.c` notes §4), each month scaled to its whole length as SAVINGS'
+year is, so the last twelve months here add up to the figure there. A month without GivEnergy's detail adds nothing
+to any line, and a note says how many there are. The current month is left out. Standing charges, gas and the EV's
+saving against petrol are not in it. The saving is on the owner's own tariff, so it differs a little from SCENARIOS',
+whose baseline is the plain one.
+
+The chart draws itself in from the left (SynthLib's `animation.h`) when the tab is chosen and when the figures change:
+the totals at the ends of the lines count up as they go. Pointing at a month gives its figures along the bottom.
+`progress_of()` finishes any animation for the Screenshot button and `GE_SCREENSHOT`, so a picture is never part way;
+the backdoor's `SCREENSHOT` takes what is on screen, so a test can see the movement. `GE_TAB=overtime` opens on the tab.
+
+## 28. SCENARIOS' bars glide (2026-12-24)
+
+When a setting or the figures change, the bars move from where they were to their new lengths in half a second, so it
+can be seen which ones a setting affects. They are kept by scenario as shares of the longest bar, so resizing the
+window does not start them. The figures beside them are the new ones at once.

@@ -141,6 +141,7 @@ each with the same actions.
     coloured held / part held / no data / not fetched.
   - A **log** of each request and what came back.
 - **SAVINGS** - the typical year and a bar chart of the last 24 months (paid, without battery, without system).
+- **OVER TIME** - the energy cost so far, paid against without battery and without system, and each month's saving.
 - **MONTHS** - the months behind it as a table.
 - **CAR** - the charging sessions, their cost, and kWh charged by month.
 - Menus: **File** (Export Archive..., Import Archive..., Export Analysis as CSV..., Show Archive in Finder, Quit),

@@ -1,11 +1,11 @@
 # GivEnergyArchiver
 
-A macOS application that archives the history of a GivEnergy inverter and battery from the GivEnergy cloud API,
-the smart meter readings and tariff history from Octopus Energy, and the car charger's records from MyEnergi, into
-a local SQLite file, for working out what
-the system has saved. Built on
-[SynthLib](https://github.com/chrispurusha/SynthLib), like its siblings. Work in progress: it fetches, but there is
-no analysis yet.
+A Mac application that archives the history of a GivEnergy inverter and battery, your Octopus Energy meter readings and tariffs, and your myenergi car charger's records,
+in one file on your computer, and works out what the system has saved.
+
+There is no release yet: it has to be [built](Docs/build.md). Work in progress.
+
+It is free and open source. Donations are gratefully received: see [Support](#support).
 
 ## What it does
 
@@ -16,9 +16,7 @@ no analysis yet.
   on.
 - Keeps every API answer whole in `~/Library/Application Support/GivEnergyArchiver/archive.sqlite`, so analysis
   can be redone without fetching again.
-
-To come: half-hourly tables, your tariff, and the savings against no battery and no system at all. See
-`Docs/design.md` for the plan and `Docs/todo.md` for what is next.
+- Works out what the system has saved, by month and by year, when it breaks even, and what each part of it is worth.
 
 ## Using it
 
@@ -48,24 +46,13 @@ A command line version, for scheduled runs, is built by `./tools/do-tools`:
 It reads the same Keychain items, or `$GIVENERGY_TOKEN` and `$OCTOPUS_API_KEY`; `givarchiver octopus-setup` sets
 Octopus up.
 
+## State of it
+
+Work in progress. The plan is in [Docs/design.md](Docs/design.md), and what is next in [Docs/todo.md](Docs/todo.md).
+
 ## Building
 
-Clone beside SynthLib:
-
-```
-git clone --recurse-submodules https://github.com/chrispurusha/SynthLib.git
-git clone https://github.com/chrispurusha/GivEnergyArchiver.git
-cd GivEnergyArchiver && ./do-build
-```
-
-`./do-build` builds a universal Release app and installs it in `/Applications` (`--no-install` builds only; it will
-not replace a running copy). Or open `GivEnergyArchiver.xcodeproj` and build; either runs `../SynthLib/do-build`
-first. After editing source files, run `./do-uncrustify` (`brew install uncrustify`).
-
-## Trademarks
-
-GivEnergy is a trademark of GivEnergy Ltd; Octopus Energy is a trademark of Octopus Energy Group; myenergi and
-zappi are trademarks of myenergi Ltd. This project is not affiliated with or endorsed by any of them.
+See [Docs/build.md](Docs/build.md). It is built on a Mac, with [SynthLib](https://github.com/chrispurusha/SynthLib) checked out beside this folder.
 
 ## Support
 
@@ -74,6 +61,11 @@ If this is useful to you, you can [buy me a coffee](https://www.buymeacoffee.com
 ## Licence
 
 GPLv3. See [LICENSE](LICENSE). Third-party code: [THIRD_PARTY.md](THIRD_PARTY.md).
+
+## Trademarks
+
+GivEnergy is a trademark of GivEnergy Ltd; Octopus Energy is a trademark of Octopus Energy Group; myenergi and
+zappi are trademarks of myenergi Ltd. This project is not affiliated with or endorsed by any of them.
 
 ## Working with LLMs
 

@@ -26,6 +26,7 @@
 
 #include <math.h>
 #include <stddef.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -46,6 +47,7 @@
 #include "synthlibPersistence.h"
 #include "synthlibPopups.h"
 #include "alertDialog.h"
+#include "animation.h"
 #include "contextMenu.h"
 #include "geometry.h"
 #include "inputState.h"
@@ -82,14 +84,17 @@
 #define LOG_LINE_H     (15.0)
 #define LOG_TEXT_H     (11.0)
 
-static const tRgb    kComplete = {0.30, 0.75, 0.40};
-static const tRgb    kPartial  = RGB_ORANGE_2;
-static const tRgb    kReadings = {0.35, 0.78, 0.80};   // notes §19: from the meters' monthly readings
-static const tRgb    kBills    = {0.72, 0.62, 0.92};   // notes §19: from the kWh on the bills
-static const tRgb    kEmpty    = {0.45, 0.45, 0.50};
-static const tRgb    kMissing  = {0.17, 0.17, 0.19};
-static const tRgb    kText     = {0.92, 0.92, 0.94};
-static const tRgb    kDim      = RGB_GREY_7;
+static const tRgb    kComplete  = {0.30, 0.75, 0.40};
+static const tRgb    kPartial   = RGB_ORANGE_2;
+static const tRgb    kReadings  = {0.35, 0.78, 0.80};  // notes §19: from the meters' monthly readings
+static const tRgb    kBills     = {0.72, 0.62, 0.92};  // notes §19: from the kWh on the bills
+static const tRgb    kEmpty     = {0.45, 0.45, 0.50};
+static const tRgb    kMissing   = {0.17, 0.17, 0.19};
+static const tRgb    kText      = {0.92, 0.92, 0.94};
+static const tRgb    kDim       = RGB_GREY_7;
+static const tRgb    kPaid      = {0.30, 0.75, 0.40};
+static const tRgb    kNoBattery = RGB_ORANGE_2;
+static const tRgb    kNoSystem  = {0.45, 0.55, 0.80};
 
 static tWorkerState  gView;  // the worker's state as of this frame
 static tRectangle    gFetchButton;
@@ -99,18 +104,22 @@ static tRectangle    gMyEnergiButton;
 static tRectangle    gRecalcButton;
 static tRectangle    gCsvButton;
 static tRectangle    gSettingsButton;
-static tCaseSettings gCase;   // notes §14: the owner's figures, from the prefs
+static tCaseSettings gCase;                              // notes §14: the owner's figures, from the prefs
+static int           gYear;                              // notes §29: the case year shown, 0 the newest, or ANALYSIS_ALL_YEARS
+static tRectangle    gYearRects[ANALYSIS_MAX_YEARS + 1]; // as drawn this frame, the mean year last
+static int           gYearRectCount;
 
 typedef enum {   // notes §6
     eTabData,
     eTabSavings,
+    eTabOverTime,
     eTabMonths,
     eTabCar,
     eTabScenarios,
     eTabCount
 } tTab;
 
-static const char *  kTabTitles[eTabCount] = {"DATA", "SAVINGS", "MONTHS", "CAR", "SCENARIOS"};
+static const char *  kTabTitles[eTabCount] = {"DATA", "SAVINGS", "OVER TIME", "MONTHS", "CAR", "SCENARIOS"};
 static tTab          gTab;
 static tRectangle    gTabRects[eTabCount];
 static tRectangle    gShotButton;    // notes §23
@@ -120,6 +129,7 @@ static double        sShotNoteUntil;
 static bool          sMouseHeld;     // notes §25: a button is drawn pressed while held on it, acts on release
 static tCoord        sPressAt;
 static tCoord        sCursor;
+static tAnimation    sReveal;        // notes §27: OVER TIME drawing itself in
 
 #define MAX_LABELLED    64             // notes §26: the backdoor's BUTTON finds a button by its label
 static struct {
@@ -164,9 +174,69 @@ static const char * masked(const char * s) {
     return buffer;
 }
 
+// notes §33: the pound sign, which SynthLib's ASCII atlas has not got, as a texture for each height drawn
+#define POUND          "£"
+#define POUND_SIZES    16
+
+static void draw_pound(double x, double y, double h) {
+    static struct {
+        int      height;    // framebuffer pixels
+        int      width;
+        int      rows;
+        uint32_t texture;
+    }               sPounds[POUND_SIZES];
+    static int      sCount = 0;
+    int             height = (int)lround(h * gGlobalGuiScale);
+    unsigned char * pixels = NULL;
+    int             width  = 0;
+    int             rows   = 0;
+    int             i      = 0;
+
+    while (i < sCount && sPounds[i].height != height) {
+        i++;
+    }
+
+    if (i == sCount) {
+        if (i == POUND_SIZES) {   // the window has been resized a good deal: start again
+            for (i = 0; i < sCount; i++) {
+                render_backend_texture_destroy(sPounds[i].texture);
+            }
+
+            sCount = 0;
+            i      = 0;
+        }
+        pixels             = rasterise_pound(height, &width, &rows);
+
+        if (pixels == NULL) {
+            return;
+        }
+        sPounds[i].height  = height;
+        sPounds[i].width   = width;
+        sPounds[i].rows    = rows;
+        sPounds[i].texture = render_backend_texture_create(width, rows, pixels, eTextureNearest);
+        sCount             = i + 1;
+        free(pixels);
+    }
+    render_texture_region(mainArea, (tRectangle){{round(x * gGlobalGuiScale) / gGlobalGuiScale, round(y * gGlobalGuiScale) / gGlobalGuiScale},
+                                                 {sPounds[i].width / gGlobalGuiScale, sPounds[i].rows / gGlobalGuiScale}
+                          }, sPounds[i].texture, (tRectangle){{0.0, 0.0}, {1.0, 1.0}});
+}
+
 static void text(double x, double y, double h, tRgb colour, const char * s) {
+    char   line[1024] = "";
+    char * at         = line;
+
+    snprintf(line, sizeof(line), "%s", masked(s));
     set_rgb_colour(colour);
-    render_text(mainArea, (tRectangle){{x, y}, {0.0, h}}, masked(s));
+
+    while ((at = strstr(at, POUND)) != NULL) {   // two spaces are as wide as it is
+        *at   = '\0';
+        draw_pound(x + get_text_width(line, h, eNoCache), y, h);
+        at[0] = ' ';
+        at[1] = ' ';
+        at   += 2;
+    }
+    render_text(mainArea, (tRectangle){{x, y}, {0.0, h}}, line);
 }
 
 bool app_identifiers_hidden(void) {
@@ -180,6 +250,34 @@ void app_toggle_identifiers(void) {
 }
 
 static bool inside(tRectangle r, tCoord c);
+
+// notes §30: the figures of what is under the mouse, drawn over everything else at the end of the frame
+#define TIP_LINES    14
+static struct {
+    char title[64];
+    char label[TIP_LINES][48];
+    char value[TIP_LINES][48];
+    tRgb colour[TIP_LINES];
+    int  count;
+    bool shown;
+} sTip;
+
+// notes §27: a picture shows the finished chart, never one part way
+static double progress_of(tAnimation * a) {
+    if (sShotWanted || (getenv("GE_SCREENSHOT") != NULL)) {
+        animation_finish(a);
+    }
+    return animation_progress(a);
+}
+
+static void select_tab(tTab tab) {
+    gTab = tab;
+
+    if (tab == eTabOverTime) {
+        animation_start(&sReveal, 1.2, eEaseInOut);
+    }
+    synthlib_request_redraw();
+}
 
 // notes §25: drawn pressed while the mouse went down on it and is still on it
 static tRectangle face(tRectangle r, tRgb colour, const char * label) {
@@ -416,10 +514,10 @@ static const struct {
     const char * label;
     size_t       offset;
 } kCaseFields[] = {
-    {"case.solarPounds",      "Solar panels, fitted (GBP)",                           offsetof(tCaseSettings, solarPounds)        },
-    {"case.inverterPounds",   "Inverter, fitted (GBP)",                               offsetof(tCaseSettings, inverterPounds)     },
-    {"case.batteryPounds",    "Battery, fitted (GBP)",                                offsetof(tCaseSettings, batteryPounds)      },
-    {"case.installPounds",    "Or the whole install, if not split (GBP)",             offsetof(tCaseSettings, installPounds)      },
+    {"case.solarPounds",      "Solar panels, fitted (£)",                             offsetof(tCaseSettings, solarPounds)        },
+    {"case.inverterPounds",   "Inverter, fitted (£)",                                 offsetof(tCaseSettings, inverterPounds)     },
+    {"case.batteryPounds",    "Battery, fitted (£)",                                  offsetof(tCaseSettings, batteryPounds)      },
+    {"case.installPounds",    "Or the whole install, if not split (£)",               offsetof(tCaseSettings, installPounds)      },
     {"case.petrolPence",      "Petrol price if no pump prices (p/litre)",             offsetof(tCaseSettings, petrolPencePerLitre)},
     {"case.mpg",              "The petrol car's mpg",                                 offsetof(tCaseSettings, mpg)                },
     {"case.evMilesPerKwh",    "The EV's miles per kWh",                               offsetof(tCaseSettings, evMilesPerKwh)      },
@@ -427,7 +525,7 @@ static const struct {
     {"case.annualMiles",      "Miles a year (0: from the kWh charged)",               offsetof(tCaseSettings, annualMiles)        },
     {"case.heatPumpCop",      "Heat pump COP over the year",                          offsetof(tCaseSettings, heatPumpCop)        },
     {"case.boilerEfficiency", "Gas boiler efficiency (0 to 1)",                       offsetof(tCaseSettings, boilerEfficiency)   },
-    {"case.farmPounds",       "Solar farm shares: cost (GBP)",                        offsetof(tCaseSettings, farmPounds)         },
+    {"case.farmPounds",       "Solar farm shares: cost (£)",                          offsetof(tCaseSettings, farmPounds)         },
     {"case.farmKwhPerYear",   "Solar farm shares: kWh a year credited",               offsetof(tCaseSettings, farmKwhPerYear)     },
     {"case.farmCreditPence",  "Solar farm credit, pence a kWh (0: your export rate)", offsetof(tCaseSettings, farmCreditPence)    },
 };
@@ -783,7 +881,9 @@ static void draw_tabs(double width) {
 }
 
 static void money(char * out, size_t size, double pence, int decimals) {
-    snprintf(out, size, "%sGBP %.*f", (pence < 0.0) ? "-" : "", decimals, fabs(pence) / 100.0);   // notes §9: no pound sign in the atlas
+    double least = (decimals == 0) ? 50.0 : 0.5;   // what rounds to nothing has no sign
+
+    snprintf(out, size, "%s" POUND "%.*f", (pence < -least) ? "-" : "", decimals, fabs(pence) / 100.0);
 }
 
 static void this_month(char * out) {
@@ -805,6 +905,133 @@ static double month_scale(const tAnalysisMonth * m) {   // analysis notes §6
     return (m->modelSlots >= 48) ? (m->daysInMonth * 48.0) / m->modelSlots : 0.0;
 }
 
+static void tip_start(const char * title) {
+    memset(&sTip, 0, sizeof(sTip));
+    snprintf(sTip.title, sizeof(sTip.title), "%s", title);
+    sTip.shown = true;
+}
+
+static void tip_line(tRgb colour, const char * label, const char * format, ...) {
+    va_list args;
+
+    if (sTip.count >= TIP_LINES) {
+        return;
+    }
+    va_start(args, format);
+    vsnprintf(sTip.value[sTip.count], sizeof(sTip.value[0]), format, args);
+    va_end(args);
+    snprintf(sTip.label[sTip.count], sizeof(sTip.label[0]), "%s", label);
+    sTip.colour[sTip.count++] = colour;
+}
+
+static void tip_money(tRgb colour, const char * label, double pence) {
+    char pounds[32] = "";
+
+    money(pounds, sizeof(pounds), pence, 2);
+    tip_line(colour, label, "%s", pounds);
+}
+
+static void draw_tip(double width, double height) {
+    double labelW = 0.0;
+    double valueW = 0.0;
+    double w      = 0.0;
+    double h      = 0.0;
+    double x      = sCursor.x + 14.0;
+    double y      = sCursor.y + 14.0;
+    int    i      = 0;
+
+    if (!sTip.shown) {
+        return;
+    }
+
+    for (i = 0; i < sTip.count; i++) {
+        labelW = fmax(labelW, get_text_width(sTip.label[i], 11.0, eNoCache));
+        valueW = fmax(valueW, get_text_width(sTip.value[i], 11.0, eNoCache));
+    }
+
+    w = fmax(labelW + 18.0 + valueW, get_text_width(sTip.title, 12.0, eNoCache)) + 20.0;
+    h = 30.0 + sTip.count * 15.0;
+    x = (x + w > width - 4.0) ? sCursor.x - 14.0 - w : x;
+    x = fmax(4.0, x);
+    y = fmax(4.0, fmin(y, height - h - 4.0));
+    set_rgb_colour(kDim);
+    render_rectangle(mainArea, (tRectangle){{x - 1.0, y - 1.0}, {w + 2.0, h + 2.0}});
+    set_rgb_colour((tRgb){0.13, 0.13, 0.15});
+    render_rectangle(mainArea, (tRectangle){{x, y}, {w, h}});
+    text(x + 10.0, y + 7.0, 12.0, kText, sTip.title);
+
+    for (i = 0; i < sTip.count; i++) {
+        text(x + 10.0, y + 26.0 + i * 15.0, 11.0, kDim, sTip.label[i]);
+        text(x + w - 10.0 - get_text_width(sTip.value[i], 11.0, eNoCache), y + 26.0 + i * 15.0, 11.0, sTip.colour[i],
+             sTip.value[i]);
+    }
+}
+
+// The column of `count` under the mouse, lit; -1 when it is elsewhere
+static int hover_column(tRectangle plot, int count) {
+    int at = -1;
+
+    if (count > 0 && inside(plot, sCursor)) {
+        at = (int)((sCursor.x - plot.coord.x) / (plot.size.w / count));
+        at = (at >= count) ? count - 1 : at;
+        set_rgb_colour((tRgb){0.38, 0.38, 0.42});
+        render_rectangle(mainArea, (tRectangle){{plot.coord.x + at * plot.size.w / count, plot.coord.y},
+                                                {plot.size.w / count, plot.size.h}
+                         });
+    }
+    return at;
+}
+
+// notes §29: the case year shown on SAVINGS, CAR and SCENARIOS: a button for each, and one for their mean
+static void draw_year_picker(double width) {
+    static const char * kMean     = "Average";
+    const tAnalysis *   a         = &gView.analysis;
+    double              x         = width - MARGIN_X;
+    double              w         = 0.0;
+    char                label[32] = "";
+    char                name[16]  = "";
+    int                 i         = 0;
+
+    gYearRectCount           = 0;
+
+    if (gYear >= a->yearCount) {
+        gYear = 0;
+    }
+
+    if (a->yearCount < 2) {   // nothing to choose from
+        gYear = 0;
+        return;
+    }
+    x                       -= 80.0;
+    gYearRects[a->yearCount] = button(x, BUTTONS_Y, 80.0, kMean, (gYear == ANALYSIS_ALL_YEARS) ? kNoSystem : (tRgb)RGB_GREY_5);
+
+    for (i = 0; i < a->yearCount; i++) {   // newest at the right, as on the charts
+        w             = 54.0;
+        x            -= w + 6.0;
+        snprintf(label, sizeof(label), "%.4s", a->years[i].to);
+        gYearRects[i] = button(x, BUTTONS_Y, w, label, (gYear == i) ? kNoSystem : (tRgb)RGB_GREY_5);
+    }
+
+    gYearRectCount           = a->yearCount + 1;
+    month_name(name, sizeof(name), a->years[0].to);
+    snprintf(label, sizeof(label), "Year to %.3s:", name);
+    text(x - 10.0 - get_text_width(label, TEXT_H, eNoCache), BUTTONS_Y + 7.0, TEXT_H, kDim, label);
+}
+
+static void period_name(char * out, size_t size, const char * from, const char * to, int years) {
+    char a[16] = "";
+    char b[16] = "";
+
+    month_name(a, sizeof(a), from);
+    month_name(b, sizeof(b), to);
+
+    if (years > 1) {
+        snprintf(out, size, "An average year, over the %d from %s to %s", years, a, b);
+    } else {
+        snprintf(out, size, "The year from %s to %s", a, b);
+    }
+}
+
 static void draw_analysis_row(void) {
     char line[160];
 
@@ -814,8 +1041,7 @@ static void draw_analysis_row(void) {
     if (gView.analysing) {
         snprintf(line, sizeof(line), "Calculating...");
     } else {
-        snprintf(line, sizeof(line), "%d month%s of meter readings; recalculated after every fetch",
-                 gView.analysis.count, plural(gView.analysis.count));
+        snprintf(line, sizeof(line), "%d month%s held", gView.analysis.count, plural(gView.analysis.count));
     }
     text(MARGIN_X + 268.0, BUTTONS_Y + 7.0, TEXT_H, kDim, line);
 }
@@ -826,103 +1052,159 @@ static bool still_reading(double y) {
         return false;
     }
     text(MARGIN_X, y, 16.0, kText, "Reading the archive and calculating...");
-    text(MARGIN_X, y + 26.0, TEXT_H + 1.0, kDim, "The first time after opening this takes up to half a minute; the figures "
+    text(MARGIN_X, y + 26.0, TEXT_H + 1.0, kDim, "The first time after opening this takes about a minute; the figures "
          "appear here when it is done.");
     return true;
 }
 
-static const tRgb kPaid      = {0.30, 0.75, 0.40};
-static const tRgb kNoBattery = RGB_ORANGE_2;
-static const tRgb kNoSystem  = {0.45, 0.55, 0.80};
+// notes §31: each case year in a row, and the mean; the one shown is bright. The y under it
+static double savings_table(double y) {
+    static const struct {
+        const char * title;
+        double       x;   // right edge
+    }                kColumns[] = {
+        {"£ a year",      0.0}, {"Paid",        210.0}, {"No battery", 300.0}, {"No solar or battery", 430.0}, {"Battery saved", 530.0},
+        {"Solar saved", 620.0}, {"Total saved", 710.0}, {"Standing",   790.0}, {"Car kWh",             860.0}, {"Car cost",      935.0},
+    };
+    enum {kCols = sizeof(kColumns) / sizeof(kColumns[0])};
+    static const int kMaxRows   = 6;
+    tAnalysisYear    year;
+    char             cells[kCols][48];
+    char             a[16]      = "";
+    char             b[16]      = "";
+    double           w          = 0.0;
+    int              count      = gView.analysis.yearCount;
+    int              rows       = (count > kMaxRows) ? kMaxRows : count;
+    int              which      = 0;
+    int              i          = 0;
+    int              c          = 0;
 
-// notes §9: the year, then a bar per scenario for each complete month
+    for (c = 0; c < kCols; c++) {
+        w = get_text_width(kColumns[c].title, 11.0, eNoCache);
+        text((c == 0) ? MARGIN_X : MARGIN_X + kColumns[c].x - w, y, 11.0, kDim, kColumns[c].title);
+    }
+
+    y += 18.0;
+
+    for (i = 0; i <= rows; i++) {   // newest first, then the mean
+        which = (i == rows) ? ANALYSIS_ALL_YEARS : i;
+
+        if ((i == rows && count < 2) || !analysis_year(&gView.analysis, which, &year)) {
+            continue;
+        }
+        month_name(a, sizeof(a), year.from);
+        month_name(b, sizeof(b), year.to);
+        snprintf(cells[0], 48, (i == rows) ? "Average" : "%s to %s", a, b);
+        snprintf(cells[1], 48, "%.0f", year.paidPence / 100.0);
+        snprintf(cells[2], 48, "%.0f", year.noBatteryPence / 100.0);
+        snprintf(cells[3], 48, "%.0f", year.noSystemPence / 100.0);
+        snprintf(cells[4], 48, "%.0f", (year.noBatteryPence - year.paidPence) / 100.0);
+        snprintf(cells[5], 48, "%.0f", (year.noSystemPence - year.noBatteryPence) / 100.0);
+        snprintf(cells[6], 48, "%.0f", (year.noSystemPence - year.paidPence) / 100.0);
+        snprintf(cells[7], 48, "%.0f", year.standingPence / 100.0);
+        snprintf(cells[8], 48, "%.0f", year.carKwh);
+        snprintf(cells[9], 48, "%.0f", year.carPence / 100.0);
+
+        if (which == gYear) {
+            set_rgb_colour((tRgb){0.38, 0.38, 0.42});
+            render_rectangle(mainArea, (tRectangle){{MARGIN_X - 6.0, y - 3.0}, {947.0, 17.0}});
+        }
+
+        for (c = 0; c < kCols; c++) {
+            w = get_text_width(cells[c], 11.0, eNoCache);
+            text((c == 0) ? MARGIN_X : MARGIN_X + kColumns[c].x - w, y, 11.0,
+                 (c == 6) ? kPaid : (which == gYear) ? kText : kDim, cells[c]);
+        }
+
+        y += 17.0;
+    }
+
+    return y;
+}
+
+// notes §9, §31: the year, the years beside it, then the three costs for each of its months
 static void draw_savings(double width, double height) {
     char          line[300];
-    char          a[32], b[32], s[32], from[16], to[16];
-    char          current[8];
+    char          a[32], b[32], s[32];
     tAnalysisYear year;
-    double        y = 140.0;
+    double        y = 134.0;
 
     draw_analysis_row();
-    this_month(current);
+    draw_year_picker(width);
 
-    if (!analysis_year(&gView.analysis, current, &year) && year.from[0] == '\0') {
+    if (!analysis_year(&gView.analysis, gYear, &year) && year.from[0] == '\0') {
         if (!still_reading(y)) {
             text(MARGIN_X, y, 16.0, kText, "Nothing to analyse yet: set up Octopus and fetch.");
         }
         return;
     }
-    month_name(from, sizeof(from), year.from);
-    month_name(to, sizeof(to), year.to);
-    snprintf(line, sizeof(line), "A typical year: %s to %s", from, to);
+    period_name(line, sizeof(line), year.from, year.to, year.years);
     text(MARGIN_X, y, 18.0, kText, line);
-    y += 30.0;
-    money(a, sizeof(a), year.energyPence, 0);
-    money(b, sizeof(b), year.standingPence, 0);
-    snprintf(line, sizeof(line), "You paid %s for energy and %s in standing charges, as metered by Octopus.", a, b);
-    text(MARGIN_X, y, TEXT_H + 1.0, kText, line);
-    y += LINE_H + 2.0;
+    y += 28.0;
 
     if (year.monthsModelled == 0) {
         text(MARGIN_X, y, TEXT_H + 1.0, (tRgb)RGB_ORANGE_2,
              "The savings need GivEnergy's detail (the house's use and the solar) for these months: fetch more history.");
+        y += 26.0;
     } else {
-        bool whole = (year.monthsModelled == 12);   // notes §9: a year only once all twelve are modelled
-        char span[64];
+        bool whole    = (year.monthsModelled == 12 * year.years);   // notes §9: a year only once all twelve are modelled
+        char span[64] = "";
 
         if (whole) {
-            snprintf(span, sizeof(span), "a year");
+            snprintf(span, sizeof(span), (year.years > 1) ? "a year" : "in the year");
         } else {
             snprintf(span, sizeof(span), "in the %d modelled month%s", year.monthsModelled, plural(year.monthsModelled));
         }
-        money(a, sizeof(a), year.paidPence, 0);
-        money(b, sizeof(b), year.noBatteryPence, 0);
-        money(s, sizeof(s), year.noSystemPence, 0);
-        snprintf(line, sizeof(line), "%c%s the energy cost %s; without the battery it would have cost %s, with "
-                 "neither solar nor battery %s.", whole ? 'O' : 'I', whole ? "ver the year" : span + 1, a, b, s);
-        text(MARGIN_X, y, TEXT_H + 1.0, kText, line);
-        y += LINE_H + 8.0;
         money(a, sizeof(a), year.noSystemPence - year.paidPence, 0);
         money(b, sizeof(b), year.noBatteryPence - year.paidPence, 0);
         money(s, sizeof(s), year.noSystemPence - year.noBatteryPence, 0);
-        snprintf(line, sizeof(line), "The system saved about %s %s: %s from the battery, %s from the solar.", a, span, b, s);
+        snprintf(line, sizeof(line), "The system saved about %s %s: %s by the solar, %s by the battery.", a, span, s, b);
         text(MARGIN_X, y, 16.0, kPaid, line);
-        y += 26.0;
-        money(a, sizeof(a), year.carPence, 0);
-        snprintf(line, sizeof(line), "Car charging (estimate, see CAR): about %.0f kWh over the %d day%s held, costing %s.",
-                 year.carKwh, year.carDays, plural(year.carDays), a);
-        text(MARGIN_X, y, TEXT_H + 1.0, kText, line);
-        y += LINE_H;
+        y += 28.0;
 
         if (!whole) {
             snprintf(line, sizeof(line), "Modelled on %d day%s, each month scaled to its whole length. A full year needs "
                      "GivEnergy's detail for all twelve months: it fills in as the history is fetched.", year.modelDays,
                      plural(year.modelDays));
             text(MARGIN_X, y, TEXT_H, (tRgb)RGB_ORANGE_2, line);
+            y += LINE_H + 4.0;
         }
+        y  = savings_table(y) + 4.0;
+
+        if (year.gridEstimated > 0) {
+            snprintf(line, sizeof(line), "%d month%s of this from GivEnergy's own import and export: the smart meter's half hours are not held for %s.",
+                     year.gridEstimated, plural(year.gridEstimated), (year.gridEstimated == 1) ? "it" : "them");
+            text(MARGIN_X, y, 10.0, kDim, line);
+        }
+        y += 14.0;
     }
-    // the chart: complete months, the last 24
+    // the chart: the months of the year shown, or of them all
     {
-        double top    = 330.0;
+        double top    = y + 38.0;
         double bottom = height - 50.0;
         double left   = MARGIN_X + 50.0;
         double right  = width - MARGIN_X;
         int    last   = gView.analysis.count - 1;
         int    first;
         int    count;
+        int    hover;
         double hi     = 0.0;
         double lo     = 0.0;
         double step;
         double slotW;
 
-        while (last >= 0 && strcmp(gView.analysis.months[last].month, current) >= 0) {
+        while (last >= 0 && strcmp(gView.analysis.months[last].month, year.to) > 0) {
             last--;
         }
 
         if (last < 0 || bottom - top < 80.0) {
             return;
         }
-        first = (last >= 23) ? last - 23 : 0;
+        first = last;
+
+        while (first > 0 && strcmp(gView.analysis.months[first - 1].month, year.from) >= 0) {
+            first--;
+        }
         count = last - first + 1;
 
         for (int i = first; i <= last; i++) {
@@ -942,7 +1224,9 @@ static void draw_savings(double width, double height) {
         if (hi <= lo) {
             hi = lo + step;
         }
-        text(MARGIN_X, top - 26.0, TEXT_H, kDim, "Energy cost by month, GBP (standing charges left out: the same either way)");
+        text(MARGIN_X, top - 26.0, TEXT_H, kDim, "Energy cost by month, £ (standing charges left out: the same either way)");
+
+        hover = hover_column((tRectangle){{left, top}, {right - left, bottom - top}}, count);
 
         {
             static const struct {
@@ -975,7 +1259,7 @@ static void draw_savings(double width, double height) {
             const tAnalysisMonth * m          = &gView.analysis.months[i];
             double                 scale      = month_scale(m);
             double                 x          = left + (i - first) * slotW;
-            double                 barW       = fmin(14.0, (slotW - 6.0) / 3.0);
+            double                 barW       = fmin(20.0, (slotW - fmin(16.0, slotW * 0.3)) / 3.0);
             double                 values[3]  = {m->energyPence, m->noBatteryPence * scale, m->noSystemPence * scale};
             const tRgb *           colours[3] = {&kPaid, &kNoBattery, &kNoSystem};
             double                 zero       = bottom - (0.0 - lo) / (hi - lo) * (bottom - top);
@@ -998,10 +1282,359 @@ static void draw_savings(double width, double height) {
 
             if (atoi(m->month + 5) != 1) {
                 snprintf(label, sizeof(label), "%s", m->month + 5);
+
+                if (slotW < 26.0 && (atoi(m->month + 5) - 1) % 3 != 0) {   // narrow: the quarters only
+                    label[0] = '\0';
+                }
             }
             text(x + (slotW - get_text_width(label, 10.0, eNoCache)) / 2.0, bottom + 6.0, 10.0, kDim, label);
         }
+
+        if (hover >= 0) {   // notes §30
+            const tAnalysisMonth * m     = &gView.analysis.months[first + hover];
+            double                 scale = month_scale(m);
+            char                   name[16];
+
+            month_name(name, sizeof(name), m->month);
+            tip_start(name);
+            tip_money(kPaid, "Paid", m->energyPence);
+
+            if (scale > 0.0) {
+                tip_money(kNoBattery, "Without the battery", m->noBatteryPence * scale);
+                tip_money(kNoSystem, "Without solar or battery", m->noSystemPence * scale);
+                tip_money(kText, "Saved by the solar", (m->noSystemPence - m->noBatteryPence) * scale);
+                tip_money(kText, "Saved by the battery", (m->noBatteryPence - m->paidPence) * scale);
+            }
+            tip_line(kText, "Bought", "%.0f kWh", m->importKwh);
+            tip_line(kText, "Exported", "%.0f kWh", m->exportKwh);
+
+            if (scale > 0.0) {
+                tip_line(kText, "Used, the car included", "%.0f kWh", m->homeKwh);
+                tip_line(kText, "Solar", "%.0f kWh", m->solarKwh);
+            }
+
+            if (m->meterSlots == 0) {
+                tip_line(kDim, "Import and export", "GivEnergy's");
+            }
+        }
+        text(MARGIN_X, height - 24.0, 10.0, kDim, "Point at a month for its figures.");
     }
+}
+
+// notes §27: one complete month's costs in pounds, and the totals up to its end
+typedef struct {
+    char   month[8];
+    bool   modelled;
+    double cost[3];    // paid, without battery, without solar or battery
+    double total[3];
+} tTimePoint;
+
+static int time_points(tTimePoint * out) {
+    char   current[8];
+    double total[3] = {0.0, 0.0, 0.0};
+    int    count    = 0;
+    int    whole    = 0;
+
+    this_month(current);
+
+    for (int i = 0; i < gView.analysis.count && strcmp(gView.analysis.months[i].month, current) < 0; i++) {
+        const tAnalysisMonth * m     = &gView.analysis.months[i];
+        double                 scale = month_scale(m);
+        tTimePoint *           p     = &out[count];
+
+        if (count == 0 && scale == 0.0) {
+            continue;   // from the first month with all three costs
+        }
+        memset(p, 0, sizeof(*p));
+        snprintf(p->month, sizeof(p->month), "%s", m->month);
+        p->modelled = (scale > 0.0);
+        p->cost[0]  = m->paidPence * scale / 100.0;
+        p->cost[1]  = m->noBatteryPence * scale / 100.0;
+        p->cost[2]  = m->noSystemPence * scale / 100.0;
+
+        for (int k = 0; k < 3; k++) {
+            total[k]   += p->cost[k];
+            p->total[k] = total[k];
+        }
+
+        count++;
+        whole       = p->modelled ? count : whole;
+    }
+
+    return whole;       // ... to the last
+}
+
+// Round steps for about `lines` grid lines, and the range widened to them
+static double axis_range(double * lo, double * hi, int lines) {
+    static const double kSteps[] = {1.0, 2.0, 5.0, 10.0};
+    double              rough    = fmax(*hi - *lo, 1.0) / lines;
+    double              unit     = pow(10.0, floor(log10(rough)));
+    double              step     = unit * 10.0;
+
+    for (int i = 0; i < 4; i++) {
+        if (kSteps[i] * unit >= rough) {
+            step = kSteps[i] * unit;
+            break;
+        }
+    }
+
+    *hi = ceil(*hi / step) * step;
+    *lo = floor(*lo / step) * step;
+
+    if (*hi <= *lo) {
+        *hi = *lo + step;
+    }
+    return step;
+}
+
+static void draw_axis(tRectangle plot, double lo, double hi, double step) {
+    int lines = (int)lround((hi - lo) / step);
+
+    for (int i = 0; i <= lines; i++) {
+        double v  = lo + i * step;
+        double gy = plot.coord.y + plot.size.h * (hi - v) / (hi - lo);
+        char   label[16];
+
+        set_rgb_colour((fabs(v) < step / 2.0) ? kDim : (tRgb){0.36, 0.36, 0.38});
+        render_rectangle(mainArea, (tRectangle){{plot.coord.x, gy}, {plot.size.w, 1.0}});
+        snprintf(label, sizeof(label), "%.0f", v);
+        text(plot.coord.x - 8.0 - get_text_width(label, 10.0, eNoCache), gy - 6.0, 10.0, kDim, label);
+    }
+}
+
+static void draw_key(double right, double y, const char *const * labels, const tRgb *const * colours, int count) {
+    double x = right;
+
+    for (int k = count - 1; k >= 0; k--) {
+        x -= get_text_width(labels[k], 10.0, eNoCache) + 14.0;
+        set_rgb_colour(*colours[k]);
+        render_rectangle(mainArea, (tRectangle){{x, y + 1.0}, {10.0, 10.0}});
+        text(x + 14.0, y, 10.0, kDim, labels[k]);
+        x -= 24.0;
+    }
+}
+
+// The area between two lines over one month, tinted
+static void fill_between(double x0, double x1, double a0, double a1, double b0, double b1, tRgb colour) {
+    set_rgba_colour((tRgba){colour.red, colour.green, colour.blue, 0.28});
+    render_triangle(mainArea, (tTriangle){{x0, a0}, {x1 - x0, a1 - a0}, {0.0, b0 - a0}});
+    render_triangle(mainArea, (tTriangle){{x1, a1}, {0.0, b1 - a1}, {x0 - x1, b0 - a1}});
+}
+
+// notes §27: the running costs, the savings the gaps between them, and each month's saving under them
+static void draw_over_time(double width, double height) {
+    static const tRgb *const kLines[3]  = {&kPaid, &kNoBattery, &kNoSystem};
+    static const char *const kCosts[3]  = {"paid", "without battery", "without solar or battery"};
+    static const tRgb *const kParts[2]  = {&kNoSystem, &kNoBattery};
+    static const char *const kSaved[2]  = {"saved by the solar", "saved by the battery"};
+    static tTimePoint        points[ANALYSIS_MAX_MONTHS];
+    static double            sLastTotal = -1.0;
+    static int               sLastCount = 0;
+    double                   left       = MARGIN_X + 50.0;
+    double                   right      = width - MARGIN_X - 60.0;     // room for the lines' totals
+    double                   top        = 236.0;
+    double                   split      = top + (height - top - 50.0) * 0.60;
+    tRectangle               upper      = {{left, top}, {right - left, split - top - 24.0}};
+    tRectangle               lower      = {{left, split + 34.0}, {right - left, height - 50.0 - split - 34.0}};
+    double                   hi = 0.0, lo = 0.0, barHi = 0.0, barLo = 0.0, step, slotW, reach, install, saved, battery;
+    int                      missing    = 0;
+    int                      hover      = -1;
+    int                      count;
+    char                     a[32], b[32], c[32], from[16], to[16];
+    char                     line[300];
+
+    draw_analysis_row();
+
+    if (still_reading(140.0)) {
+        return;
+    }
+    count   = time_points(points);
+
+    if (count == 0) {
+        text(MARGIN_X, 140.0, 16.0, kText, "Nothing to show yet: this needs a complete month of both meter readings and GivEnergy's detail.");
+        return;
+    }
+
+    if (count != sLastCount || fabs(points[count - 1].total[2] - sLastTotal) > 0.005) {   // new figures: draw them in again
+        sLastCount = count;
+        sLastTotal = points[count - 1].total[2];
+        animation_start(&sReveal, 1.2, eEaseInOut);
+    }
+    reach   = progress_of(&sReveal) * count;   // months drawn so far, the last in part
+    saved   = points[count - 1].total[2] - points[count - 1].total[0];
+    battery = points[count - 1].total[1] - points[count - 1].total[0];
+
+    for (int i = 0; i < count; i++) {
+        const tTimePoint * p        = &points[i];
+        double             parts[2] = {p->cost[2] - p->cost[1], p->cost[1] - p->cost[0]};
+
+        for (int k = 0; k < 3; k++) {
+            hi = fmax(hi, p->total[k]);
+            lo = fmin(lo, p->total[k]);
+        }
+
+        barHi    = fmax(barHi, fmax(0.0, parts[0]) + fmax(0.0, parts[1]));
+        barLo    = fmin(barLo, fmin(0.0, parts[0]) + fmin(0.0, parts[1]));
+        missing += p->modelled ? 0 : 1;
+    }
+
+    month_name(from, sizeof(from), points[0].month);
+    month_name(to, sizeof(to), points[count - 1].month);
+    money(a, sizeof(a), saved * 100.0, 0);
+    snprintf(line, sizeof(line), "Saved from %s to %s: %s", from, to, a);
+    text(MARGIN_X, 134.0, 18.0, kPaid, line);
+
+    money(b, sizeof(b), (saved - battery) * 100.0, 0);
+    money(c, sizeof(c), battery * 100.0, 0);
+    install = gCase.solarPounds + gCase.inverterPounds + gCase.batteryPounds;
+    install = (install > 0.0) ? install : gCase.installPounds;
+
+    if (install > 0.0) {
+        money(a, sizeof(a), install * 100.0, 0);
+        snprintf(line, sizeof(line), "%s from the solar and %s from the battery: %.0f%% of the system's cost of %s.", b, c,
+                 saved / install * 100.0, a);
+    } else {
+        snprintf(line, sizeof(line), "%s from the solar and %s from the battery.", b, c);
+    }
+    text(MARGIN_X, 160.0, TEXT_H + 1.0, kText, line);
+
+    if (missing > 0) {
+        snprintf(line, sizeof(line), "%d month%s in between not counted, for want of GivEnergy's detail: the lines run level there.",
+                 missing, plural(missing));
+        text(MARGIN_X, 180.0, TEXT_H, (tRgb)RGB_ORANGE_2, line);
+    }
+
+    if (lower.size.h < 40.0) {
+        return;
+    }
+    slotW   = upper.size.w / count;
+
+    if (  sCursor.x >= left && sCursor.x < right && sCursor.y >= upper.coord.y
+       && sCursor.y < lower.coord.y + lower.size.h && (sCursor.x - left) / slotW < reach) {
+        hover = (int)((sCursor.x - left) / slotW);
+    }
+
+    if (hover >= 0) {
+        set_rgb_colour((tRgb){0.38, 0.38, 0.42});
+        render_rectangle(mainArea, (tRectangle){{left + hover * slotW, upper.coord.y}, {slotW, upper.size.h}});
+        render_rectangle(mainArea, (tRectangle){{left + hover * slotW, lower.coord.y}, {slotW, lower.size.h}});
+    }
+    // the running totals
+    text(MARGIN_X, top - 28.0, TEXT_H, kDim, "Energy cost so far, £ (standing charges left out)");
+    draw_key(right, top - 28.0, kCosts, kLines, 3);
+    step    = axis_range(&lo, &hi, 5);
+    draw_axis(upper, lo, hi, step);
+
+    {
+        double perPound = upper.size.h / (hi - lo);
+        double end[3]   = {0.0, 0.0, 0.0};
+        double endX     = left;
+
+        for (int i = 0; i < count && i < reach; i++) {
+            double part = fmin(1.0, reach - i);
+            double x0   = left + i * slotW;
+            double x1   = x0 + part * slotW;
+            double y0[3];
+            double y1[3];
+
+            for (int k = 0; k < 3; k++) {
+                double before = (i > 0) ? points[i - 1].total[k] : 0.0;
+
+                end[k] = animation_mix(before, points[i].total[k], part);
+                y0[k]  = upper.coord.y + (hi - before) * perPound;
+                y1[k]  = upper.coord.y + (hi - end[k]) * perPound;
+            }
+
+            fill_between(x0, x1, y0[2], y1[2], y0[1], y1[1], kNoSystem);
+            fill_between(x0, x1, y0[1], y1[1], y0[0], y1[0], kNoBattery);
+
+            for (int k = 2; k >= 0; k--) {
+                set_rgb_colour(*kLines[k]);
+                render_line(mainArea, (tCoord){x0, y0[k]}, (tCoord){x1, y1[k]}, 2.0);
+            }
+
+            endX = x1;
+        }
+
+        double labelY = -100.0;
+
+        for (int k = 2; k >= 0; k--) {   // each line's total, travelling with its end; kept apart
+            double y = upper.coord.y + (hi - end[k]) * perPound - 6.0;
+
+            labelY = fmax(y, labelY + 12.0);
+            snprintf(line, sizeof(line), "%.0f", end[k]);
+            text(endX + 6.0, labelY, 11.0, *kLines[k], line);
+        }
+    }
+
+    // each month's saving
+    text(MARGIN_X, lower.coord.y - 24.0, TEXT_H, kDim, "Saved each month, £");
+    draw_key(right, lower.coord.y - 24.0, kSaved, kParts, 2);
+    step = axis_range(&barLo, &barHi, 3);
+    draw_axis(lower, barLo, barHi, step);
+
+    for (int i = 0; i < count; i++) {
+        double x        = left + i * slotW;
+        double grown    = fmax(0.0, fmin(1.0, reach - i));
+        double perPound = lower.size.h / (barHi - barLo);
+        double zero     = lower.coord.y + barHi * perPound;
+        double parts[2] = {points[i].cost[2] - points[i].cost[1], points[i].cost[1] - points[i].cost[0]};
+        double up       = 0.0;
+        double down     = 0.0;
+        bool   january  = (atoi(points[i].month + 5) == 1);
+        char   label[8];
+
+        for (int k = 0; k < 2; k++) {   // a month the battery cost more than it saved goes below the line
+            double h = fabs(parts[k]) * perPound * grown;
+
+            if (h <= 0.0) {
+                continue;
+            }
+            set_rgb_colour(*kParts[k]);
+
+            if (parts[k] > 0.0) {
+                up += h;
+                render_rectangle(mainArea, (tRectangle){{x + slotW * 0.15, zero - up}, {slotW * 0.70, h}});
+            } else {
+                render_rectangle(mainArea, (tRectangle){{x + slotW * 0.15, zero + down}, {slotW * 0.70, h}});
+                down += h;
+            }
+        }
+
+        snprintf(label, sizeof(label), "%s", points[i].month + 5);   // the year at each January, else the month
+
+        if (january) {
+            snprintf(label, sizeof(label), "%.4s", points[i].month);
+        }
+
+        if (january || slotW >= 24.0 || (slotW >= 10.0 && atoi(points[i].month + 5) % 3 == 1)) {   // every month, or each quarter's first
+            text(x + (slotW - get_text_width(label, 10.0, eNoCache)) / 2.0, lower.coord.y + lower.size.h + 6.0, 10.0, kDim, label);
+        }
+    }
+
+    // the month under the mouse
+    if (hover >= 0) {
+        const tTimePoint * p = &points[hover];
+
+        month_name(from, sizeof(from), p->month);
+        tip_start(from);
+
+        if (p->modelled) {
+            tip_money(kPaid, "Paid", p->cost[0] * 100.0);
+            tip_money(kNoBattery, "Without the battery", p->cost[1] * 100.0);
+            tip_money(kNoSystem, "Without solar or battery", p->cost[2] * 100.0);
+            tip_money(kText, "Saved by the solar", (p->cost[2] - p->cost[1]) * 100.0);
+            tip_money(kText, "Saved by the battery", (p->cost[1] - p->cost[0]) * 100.0);
+            tip_money(kPaid, "Saved by then", (p->total[2] - p->total[0]) * 100.0);
+
+            if (install > 0.0) {
+                tip_line(kText, "Of the system's cost", "%.0f%%", (p->total[2] - p->total[0]) / install * 100.0);
+            }
+        } else {
+            tip_line(kDim, "Not counted", "no GivEnergy detail");
+        }
+    }
+    text(MARGIN_X, height - 24.0, 10.0, kDim, "Point at a month for its figures. Complete months only; one held in part is scaled up to its whole length.");
 }
 
 // notes §16: GivEnergy's import off the meter's by 5% over the month, or 10% on a whole day
@@ -1041,7 +1674,7 @@ static void draw_months(double width, double height) {
         double       x;    // right edge of the column
     }      kColumns[] = {
         {"Month",      70.0}, {"Days",     104.0}, {"Import kWh", 170.0}, {"Export kWh", 236.0},
-        {"Gas kWh",   292.0}, {"Energy",   357.0}, {"Standing",   422.0}, {"Home kWh",   484.0},
+        {"Gas kWh",   292.0}, {"Paid £",   357.0}, {"Standing",   422.0}, {"Home kWh",   484.0},
         {"Solar kWh", 546.0}, {"Car kWh*", 602.0}, {"Modelled",   664.0}, {"No battery", 734.0},
         {"No system", 802.0}, {"Saved",    866.0}, {"GE/meter",   936.0},
     };
@@ -1109,17 +1742,17 @@ static void draw_months(double width, double height) {
         }
 
         if (m->days > 0) {
-            money(cells[5], 32, m->energyPence, 2);
-            money(cells[6], 32, m->standingPence, 2);
+            snprintf(cells[5], 32, "%.2f", m->energyPence / 100.0);
+            snprintf(cells[6], 32, "%.2f", m->standingPence / 100.0);
         }
 
         if (scale > 0.0) {
             snprintf(cells[7], 32, "%.0f", m->homeKwh);
             snprintf(cells[8], 32, "%.0f", m->solarKwh);
             snprintf(cells[10], 32, "%d days", m->modelSlots / 48);
-            money(cells[11], 32, m->noBatteryPence, 2);
-            money(cells[12], 32, m->noSystemPence, 2);
-            money(cells[13], 32, m->noSystemPence - m->paidPence, 2);
+            snprintf(cells[11], 32, "%.2f", m->noBatteryPence / 100.0);
+            snprintf(cells[12], 32, "%.2f", m->noSystemPence / 100.0);
+            snprintf(cells[13], 32, "%.2f", (m->noSystemPence - m->paidPence) / 100.0);
         } else {
             snprintf(cells[10], 32, "%s", "-");
         }
@@ -1134,7 +1767,7 @@ static void draw_months(double width, double height) {
 
         for (size_t c = 0; c < 15; c++) {
             double w      = get_text_width(cells[c], 11.0, eNoCache);
-            tRgb   colour = (from[c] == 1) ? kReadings : (from[c] == 2) ? kBills : (c == 13) ? kPaid : (c == 14 && check_off(m)) ? (tRgb)RGB_ORANGE_2 : kText;
+            tRgb   colour = (from[c] == 1) ? kReadings : (from[c] == 2) ? kBills : (c == 13) ? kPaid : ((c == 2 || c == 3) && m->meterSlots == 0) ? kDim : (c == 14 && check_off(m)) ? (tRgb)RGB_ORANGE_2 : kText;
 
             text((c == 0) ? MARGIN_X : MARGIN_X + kColumns[c].x - w, y, 11.0, colour, cells[c]);
         }
@@ -1150,18 +1783,31 @@ static void draw_months(double width, double height) {
         text(MARGIN_X, height - 52.0, 10.0, kDim, more);
     }
     text(MARGIN_X, height - 36.0, 10.0, kDim,
-         "Teal: the meters' monthly readings; lilac: the bills; both spread by day. Home, solar, car, comparisons: modelled days only. "
-         "* Car: zappi or estimate. GE/meter: GivEnergy's import vs the meter's.");
+         "Money in £. Teal: the meters' monthly readings; lilac: the bills; grey: GivEnergy's own import and export. Home, solar, comparisons: modelled days. "
+         "* Zappi or estimate.");
 }
 
 static const tRgb kGas    = {0.80, 0.45, 0.35};
 static const tRgb kCarCol = {0.55, 0.45, 0.80};
 
+// notes §28: the bars as last asked for, and where they are gliding from. As shares of
+// the longest, since the scale changes too
+typedef struct {
+    double     from[eScenarioCount][3];
+    double     to[eScenarioCount][3];
+    tAnimation glide;
+} tScenarioBars;
+
 // notes §14: horizontal bars, one row per scenario, rows level with the table's
+static void scenario_tip(const tScenarios * sc, int id, int kind);
+
 static void scenario_chart(double x, double w, double top, double rowH, const char * title, const tScenarios * sc,
                            const int * rows, int count, int kind) {
-    double hi   = 1.0;
-    double left = x + 4.0;
+    static tScenarioBars shown[3];   // notes §28
+    tScenarioBars *      bars = &shown[kind];
+    double               grown;
+    double               hi   = 1.0;
+    double               left = x + 4.0;
 
     for (int r = 0; r < count; r++) {
         const tScenario * s = &sc->scenarios[rows[r]];
@@ -1171,6 +1817,42 @@ static void scenario_chart(double x, double w, double top, double rowH, const ch
         hi = fmax(hi, v);
     }
 
+    grown = progress_of(&bars->glide);
+
+    {
+        double now[eScenarioCount][3] = {0};
+
+        for (int r = 0; r < count; r++) {
+            const tScenario * s        = &sc->scenarios[rows[r]];
+            double            parts[3] = {s->homePence / 100.0, s->carPence / 100.0, s->standingPence / 100.0};
+
+            if (kind == 1) {
+                parts[0] = s->elecKwh;
+                parts[1] = s->gasKwh;
+                parts[2] = 0.0;
+            } else if (kind == 2) {
+                parts[0] = s->kgCo2;
+                parts[1] = 0.0;
+                parts[2] = 0.0;
+            }
+
+            for (int k = 0; k < 3; k++) {
+                now[rows[r]][k] = fmax(0.0, parts[k]) / hi;
+            }
+        }
+
+        if (memcmp(now, bars->to, sizeof(now)) != 0) {   // a setting or the figures changed: on from where they are
+            for (int i = 0; i < eScenarioCount; i++) {
+                for (int k = 0; k < 3; k++) {
+                    bars->from[i][k] = animation_mix(bars->from[i][k], bars->to[i][k], grown);
+                }
+            }
+
+            memcpy(bars->to, now, sizeof(now));
+            animation_start(&bars->glide, 0.5, eEaseOut);
+            grown = progress_of(&bars->glide);
+        }
+    }
     text(x, top - 34.0, 11.0, kDim, title);
 
     {   // the key, under the title
@@ -1188,6 +1870,11 @@ static void scenario_chart(double x, double w, double top, double rowH, const ch
     }
 
     for (int r = 0; r < count; r++) {
+        if (inside((tRectangle){{x, top + r * rowH}, {w, rowH}}, sCursor)) {   // notes §30
+            set_rgb_colour((tRgb){0.38, 0.38, 0.42});
+            render_rectangle(mainArea, (tRectangle){{x, top + r * rowH - 0.5}, {w, rowH}});
+            scenario_tip(sc, rows[r], kind);
+        }
         const tScenario * s     = &sc->scenarios[rows[r]];
         double            y     = top + r * rowH;
         double            avail = w - 70.0;
@@ -1219,7 +1906,7 @@ static void scenario_chart(double x, double w, double top, double rowH, const ch
         }
 
         for (int k = 0; k < n; k++) {
-            double bw = fmax(0.0, parts[k]) / hi * avail;
+            double bw = animation_mix(bars->from[rows[r]][k], bars->to[rows[r]][k], grown) * avail;
 
             set_rgb_colour(*colours[k]);
             render_rectangle(mainArea, (tRectangle){{px, y + 2.0}, {bw, rowH - 5.0}});
@@ -1232,7 +1919,107 @@ static void scenario_chart(double x, double w, double top, double rowH, const ch
     }
 }
 
-// notes §14: the household case study (design §10)
+// A share as a whole percentage, never "-0%"
+static double percent(double part, double whole) {
+    double p = (whole > 0.0) ? round(part / whole * 100.0) : 0.0;
+
+    return (p == 0.0) ? 0.0 : p;
+}
+
+// notes §32: a line of the summary, what it is about at its left
+static void summary_line(double * y, const char * label, double h, tRgb colour, const char * s) {
+    text(MARGIN_X, *y + (h - 11.0) / 2.0, 11.0, kDim, label);
+    text(MARGIN_X + 68.0, *y, h, colour, s);
+    *y += LINE_H;
+}
+
+// notes §30: a scenario's figures for the chart under the mouse, and its saving in every year
+static void scenario_tip(const tScenarios * sc, int id, int kind) {
+    static tScenarios other;
+    const tScenario * s         = &sc->scenarios[id];
+    const tScenario * baseline  = &sc->scenarios[eScenarioBaseline];
+    double            base      = scenario_total_pence(baseline);
+    double            total     = scenario_total_pence(s);
+    char              label[48] = "";
+    char              name[16]  = "";
+    int               i         = 0;
+
+    tip_start(s->name);
+
+    if (kind == 0) {
+        tip_money(kPaid, "Home energy", s->homePence);
+        tip_money((tRgb){0.55, 0.45, 0.80}, "Car", s->carPence);
+        tip_money(kText, "Standing charges", s->standingPence);
+        tip_money(kText, "Total", total);
+
+        if (id == eScenarioBaseline || !baseline->available) {
+            return;
+        }
+        tip_line((base >= total) ? kPaid : kNoBattery, "Saved against the baseline", "%.0f%%", percent(base - total, base));
+
+        for (i = 0; i < gView.analysis.yearCount && i < 6; i++) {
+            if (  !scenarios_compute(&gView.analysis, &gCase, i, &other) || !other.scenarios[id].available
+               || !other.scenarios[eScenarioBaseline].available) {
+                continue;
+            }
+            month_name(name, sizeof(name), other.to);
+            snprintf(label, sizeof(label), "Saved, year to %s", name);
+            tip_money(kDim, label, scenario_total_pence(&other.scenarios[eScenarioBaseline]) - scenario_total_pence(&other.scenarios[id]));
+        }
+    } else if (kind == 1) {
+        tip_line(kNoSystem, "Grid electricity", "%.0f kWh", s->elecKwh);
+        tip_line(kText, "Gas", "%.0f kWh", s->gasKwh);
+        tip_line(kText, "Exported", "%.0f kWh", s->exportKwh);
+        tip_line(kText, "Petrol", "%.0f litres", s->petrolLitres);
+    } else {
+        tip_line(kNoBattery, "CO2", "%.0f kg", s->kgCo2);
+
+        if (id != eScenarioBaseline && baseline->available && baseline->kgCo2 > 0.0) {
+            tip_line(kText, "Less than the baseline", "%.0f kg", baseline->kgCo2 - s->kgCo2);
+            tip_line(kText, "", "%.0f%%", (baseline->kgCo2 - s->kgCo2) / baseline->kgCo2 * 100.0);
+        }
+        tip_line(kText, "Petrol", "%.0f litres", s->petrolLitres);
+    }
+}
+
+// notes §32: what the year rests on, where that is not half hours measured throughout
+static bool scenario_basis(const tScenarios * sc, char * out, size_t size) {
+    int    months = 12 * sc->years;
+    size_t n      = 0;
+
+    out[0] = '\0';
+
+    if (sc->monthsModelled < months) {
+        n += (size_t)snprintf(out + n, size - n, "%d of %d months of GivEnergy detail, scaled up. ", sc->monthsModelled, months);
+    }
+
+    if (sc->monthsGas < months) {
+        n += (size_t)snprintf(out + n, size - n, "%d of %d months of gas, scaled up. ", sc->monthsGas, months);
+    }
+
+    if (sc->monthsGasSpread > 0) {
+        n += (size_t)snprintf(out + n, size - n, "Gas from monthly readings in %d of the %d months. ", sc->monthsGasSpread, months);
+    }
+
+    if (sc->monthsNoMeter > 0) {
+        n += (size_t)snprintf(out + n, size - n, "Import and export from GivEnergy, not the meter, in %d. ", sc->monthsNoMeter);
+    }
+
+    if (sc->monthsNoZappi > 0) {
+        n += (size_t)snprintf(out + n, size - n, "Car estimated in %d. ", sc->monthsNoZappi);
+    }
+
+    if (!sc->haveBaseline) {
+        n += (size_t)snprintf(out + n, size - n, "The baseline tariff is not fetched yet. ");
+    }
+
+    if (!sc->haveIntensity) {
+        n += (size_t)snprintf(out + n, size - n, "Carbon intensity is not fetched yet. ");
+    }
+    return n > 0;
+}
+
+// notes §14, §32: the household case study (design §10)
 static void draw_scenarios(double width, double height) {
     static tScenarios sc;
 
@@ -1240,82 +2027,72 @@ static void draw_scenarios(double width, double height) {
         const char * title;
         double       x;   // right edge
     }                 kColumns[] = {
-        {"Scenario",   0.0}, {"Home energy", 300.0}, {"Car",      375.0}, {"Standing", 450.0}, {"Total cost", 535.0},
-        {"Saving",   615.0}, {"Saving %",    685.0}, {"Grid kWh", 765.0}, {"Gas kWh",  840.0}, {"kg CO2",     915.0},
+        {"£ a year",   0.0}, {"Home energy", 270.0}, {"Car",      345.0}, {"Standing", 425.0}, {"Total cost", 515.0},
+        {"Saving",   600.0}, {"Saving %",    680.0}, {"Grid kWh", 765.0}, {"Gas kWh",  845.0}, {"kg CO2",     925.0},
     };
     enum {kCols = sizeof(kColumns) / sizeof(kColumns[0])};
-    char              line[400], a[32], b[32], from[16], to[16];
-    double            y          = 140.0;
+    char              line[400], a[32], b[32];
+    double            y          = 134.0;
     int               rows[eScenarioCount];
     int               count      = 0;
     double            base;
+    bool              farm       = (gCase.farmKwhPerYear > 0.0);
 
     gRecalcButton   = button(MARGIN_X, BUTTONS_Y, 120.0, "Recalculate", (tRgb)RGB_GREY_5);
     gCsvButton      = button(MARGIN_X + 132.0, BUTTONS_Y, 120.0, "Export CSV...", (tRgb)RGB_GREY_5);
     gSettingsButton = button(MARGIN_X + 264.0, BUTTONS_Y, 120.0, "Settings...", (tRgb)RGB_GREY_5);
-    text(MARGIN_X + 400.0, BUTTONS_Y + 7.0, TEXT_H, kDim, gView.analysing ? "Calculating..." :
-         "The organiser's case study: each measure alone and together, over the last twelve complete months");
+    draw_year_picker(width);
 
-    if (!scenarios_compute(&gView.analysis, &gCase, &sc)) {
+    if (gView.analysing) {
+        text(MARGIN_X + 400.0, BUTTONS_Y + 7.0, TEXT_H, kDim, "Calculating...");
+    }
+
+    if (!scenarios_compute(&gView.analysis, &gCase, gYear, &sc)) {
         if (!still_reading(y)) {
             text(MARGIN_X, y, 16.0, kText, "Nothing to compare yet: it needs Octopus readings and GivEnergy's detail.");
         }
         return;
     }
     base            = scenario_total_pence(&sc.scenarios[eScenarioBaseline]);
-    month_name(from, sizeof(from), sc.from);
-    month_name(to, sizeof(to), sc.to);
-    snprintf(line, sizeof(line), "A year, %s to %s", from, to);
+    period_name(line, sizeof(line), sc.from, sc.to, sc.years);
     text(MARGIN_X, y, 18.0, kText, line);
-
-    if (sc.monthsModelled < 12 || sc.monthsGas < 12 || !sc.haveBaseline || !sc.haveIntensity) {
-        snprintf(line, sizeof(line), "From %d month%s of GivEnergy detail and %d of gas readings, scaled to a year%s%s.",
-                 sc.monthsModelled, plural(sc.monthsModelled), sc.monthsGas,
-                 sc.haveBaseline ? "" : "; the baseline tariff is not fetched yet",
-                 sc.haveIntensity ? "" : "; carbon intensity is not fetched yet");
-        text(MARGIN_X + 260.0, y + 4.0, TEXT_H, (tRgb)RGB_ORANGE_2, line);
-    }
     y              += 28.0;
 
+    if (sc.scenarios[eScenarioBaseline].available) {   // notes §20: the total against the baseline, and its parts
+        double all = base - scenario_total_pence(&sc.scenarios[eScenarioFitted]);
+        char   c[32], d[32], e[32], g[32];
+
+        money(a, sizeof(a), all, 0);
+        snprintf(line, sizeof(line), "%s a year, %.0f%% less than the baseline", a, (base > 0.0) ? all / base * 100.0 : 0.0);
+        summary_line(&y, "Saving", 16.0, kPaid, line);
+        y += 3.0;
+        money(b, sizeof(b), sc.partTariff, 0);
+        money(c, sizeof(c), sc.partSystem, 0);
+        money(d, sizeof(d), sc.partExport, 0);
+        money(e, sizeof(e), sc.partEv, 0);
+        money(g, sizeof(g), sc.partStanding, 0);
+        snprintf(line, sizeof(line), "Solar and battery %s, export %s, EV %s, cheap tariffs %s, standing charges %s", c, d, e, b, g);
+        summary_line(&y, "made up of", TEXT_H + 1.0, kPaid, line);
+    }
     {
         const tScenario * f = &sc.scenarios[eScenarioFitted];
 
+        snprintf(line, sizeof(line), "%.0f kWh used, the car included, %.0f%% of it met by the solar and battery; %.0f bought, %.0f exported. Gas %.0f kWh.",
+                 sc.homeKwh, sc.selfSufficiency * 100.0, f->elecKwh, f->exportKwh, f->gasKwh);
+        summary_line(&y, "Energy", TEXT_H + 1.0, kText, line);
         money(a, sizeof(a), f->homePence + f->carPence, 0);
         money(b, sizeof(b), f->standingPence, 0);
-        snprintf(line, sizeof(line), "Now, with solar, battery and EV: %.0f kWh of electricity used (the car included), %.0f%% of it met by the solar "
-                 "and battery; %.0f kWh bought, %.0f exported.", sc.homeKwh, sc.selfSufficiency * 100.0, f->elecKwh,
-                 f->exportKwh);
-        text(MARGIN_X, y, TEXT_H + 1.0, kText, line);
-        y += LINE_H;
-        snprintf(line, sizeof(line), "%.0f kWh of gas. Energy and charging cost %s, standing charges %s.", f->gasKwh, a, b);
+        snprintf(line, sizeof(line), "%s for energy and charging and %s in standing charges", a, b);
 
         if (sc.publicPence > 0.0) {   // notes §20
             char   c[32];
             size_t n = strlen(line);
 
             money(c, sizeof(c), sc.publicPence, 0);
-            snprintf(line + n, sizeof(line) - n, " Public charging %s (about %.0f kWh at %.0fp).", c, sc.publicKwh,
+            snprintf(line + n, sizeof(line) - n, ". Of the charging, %s was public (about %.0f kWh at %.0fp)", c, sc.publicKwh,
                      gCase.publicPencePerKwh);
         }
-        text(MARGIN_X, y, TEXT_H + 1.0, kText, line);
-        y += LINE_H;
-    }
-
-    if (sc.scenarios[eScenarioBaseline].available) {   // notes §20: the total against the baseline, and its parts
-        double all = base - scenario_total_pence(&sc.scenarios[eScenarioFitted]);
-        char   c[32], d[32], e[32], g[32], h[32];
-
-        money(a, sizeof(a), all, 0);
-        money(b, sizeof(b), sc.partTariff, 0);
-        money(c, sizeof(c), sc.partSystem, 0);
-        money(d, sizeof(d), sc.partExport, 0);
-        money(e, sizeof(e), sc.partEv, 0);
-        money(g, sizeof(g), sc.partStanding, 0);
-        snprintf(h, sizeof(h), "%.0f%%", (base > 0.0) ? all / base * 100.0 : 0.0);
-        snprintf(line, sizeof(line), "In all, %s a year (%s): cheap tariffs %s, solar and battery %s, export %s, EV %s, "
-                 "standing charges %s.", a, h, b, c, d, e, g);
-        text(MARGIN_X, y, TEXT_H + 3.0, kPaid, line);
-        y += LINE_H;
+        summary_line(&y, "Paid", TEXT_H + 1.0, kText, line);
     }
 
     if (sc.paybackYears > 0.0) {   // notes §22
@@ -1339,27 +2116,31 @@ static void draw_scenarios(double width, double height) {
                 snprintf(parts + strlen(parts), sizeof(parts) - strlen(parts), "%sattery (%s): %.1f on its share", (parts[0] == '\0') ? ". B" : "; b", p2, sc.batteryPaybackYears);
             }
         }
-        snprintf(line, sizeof(line), "Payback: system (%s), saving %s a year: %.1f years%s.", a, b, sc.paybackYears,
-                 parts);
-        text(MARGIN_X, y, TEXT_H + 1.0, kPaid, line);
+        snprintf(line, sizeof(line), "%.1f years at this year's saving: the system cost %s and saves %s a year%s", sc.paybackYears, a, b, parts);
+
+        if (sc.years > 1) {
+            snprintf(line, sizeof(line), "%.1f years at the average saving: the system cost %s and saves %s a year%s", sc.paybackYears, a, b, parts);
+        }
+        summary_line(&y, "Payback", TEXT_H + 1.0, kText, line);
     } else {
-        text(MARGIN_X, y, TEXT_H + 1.0, kDim, "Payback: set the cost of the panels, inverter and battery in Settings...");
+        summary_line(&y, "Payback", TEXT_H + 1.0, kDim, "Set the cost of the panels, inverter and battery in Settings...");
     }
-    y += LINE_H;
 
     if (sc.haveIntensity && sc.scenarios[eScenarioBaseline].available) {
         double k0 = sc.scenarios[eScenarioBaseline].kgCo2;
         double k1 = sc.scenarios[eScenarioFitted].kgCo2;
 
-        snprintf(line, sizeof(line), "CO2: %.0f kg a year less (%.0f%%): solar and battery %.0f, export %.0f, EV %.0f "
-                 "(%.0f against %.0f for petrol). Baseline %.0f, now %.0f; grid %.0f g/kWh.", k0 - k1,
-                 (k0 > 0.0) ? (k0 - k1) / k0 * 100.0 : 0.0, sc.kgSystem, sc.kgExport, sc.kgEv, sc.evKg, sc.petrolKg, k0, k1,
-                 sc.meanIntensity);
-        text(MARGIN_X, y, TEXT_H + 1.0, kText, line);
-    } else {
-        text(MARGIN_X, y, TEXT_H + 1.0, kDim, "Back-up power: not configured on this system.");
+        snprintf(line, sizeof(line), "%.0f kg a year less (%.0f%%): solar and battery %.0f, export %.0f, EV %.0f. The grid averaged %.0f g/kWh.", k0 - k1,
+                 (k0 > 0.0) ? (k0 - k1) / k0 * 100.0 : 0.0, sc.kgSystem, sc.kgExport, sc.kgEv, sc.meanIntensity);
+        summary_line(&y, "CO2", TEXT_H + 1.0, kText, line);
     }
-    y += LINE_H + 10.0;
+
+    if (scenario_basis(&sc, line, sizeof(line))) {
+        bool short_of = (sc.monthsModelled < 12 * sc.years || sc.monthsGas < 12 * sc.years || !sc.haveBaseline || !sc.haveIntensity);
+
+        summary_line(&y, "Based on", TEXT_H, short_of ? (tRgb)RGB_ORANGE_2 : kDim, line);
+    }
+    y += 10.0;
 
     for (int c = 0; c < kCols; c++) {
         double w = get_text_width(kColumns[c].title, 11.0, eNoCache);
@@ -1370,23 +2151,23 @@ static void draw_scenarios(double width, double height) {
     y += 18.0;
 
     for (int i = 0; i < eScenarioCount; i++) {
-        const tScenario * s   = &sc.scenarios[i];
-        tRgb              col = s->available ? kText : kDim;
+        const tScenario * s      = &sc.scenarios[i];
+        double            saving = base - scenario_total_pence(s);
         char              cells[kCols][48];
 
-        if (s->name == NULL) {
+        if (s->name == NULL || (!farm && (i == eScenarioFarm || i == eScenarioAll))) {   // notes §32: no farm, no rows
             continue;
         }
+        memset(cells, 0, sizeof(cells));
         snprintf(cells[0], 48, "%s", s->name);
 
         if (s->available) {
-            money(cells[1], 48, s->homePence, 0);
-            money(cells[2], 48, s->carPence, 0);
-            money(cells[3], 48, s->standingPence, 0);
-            money(cells[4], 48, scenario_total_pence(s), 0);
-            money(cells[5], 48, base - scenario_total_pence(s), 0);
-
-            snprintf(cells[6], 48, "%.0f%%", (base > 0.0) ? (base - scenario_total_pence(s)) / base * 100.0 : 0.0);
+            snprintf(cells[1], 48, "%.0f", s->homePence / 100.0);
+            snprintf(cells[2], 48, "%.0f", s->carPence / 100.0);
+            snprintf(cells[3], 48, "%.0f", s->standingPence / 100.0);
+            snprintf(cells[4], 48, "%.0f", scenario_total_pence(s) / 100.0);
+            snprintf(cells[5], 48, "%.0f", saving / 100.0);
+            snprintf(cells[6], 48, "%.0f%%", percent(saving, base));
 
             if (i == eScenarioBaseline) {
                 snprintf(cells[5], 48, "-");
@@ -1397,19 +2178,15 @@ static void draw_scenarios(double width, double height) {
             snprintf(cells[9], 48, "%.0f", s->kgCo2);
             rows[count++] = i;
         } else {
-            for (int k = 1; k < kCols; k++) {
-                cells[k][0] = '\0';
-            }
-
-            snprintf(cells[1], 48, "%s", (i == eScenarioFarm || i == eScenarioAll) && gCase.farmKwhPerYear <= 0.0
-                     ? "set the farm's terms in Settings..." : "needs gas readings or the baseline");
+            snprintf(cells[1], 48, "%s", "needs gas readings or the baseline");
         }
 
         for (int k = 0; k < kCols; k++) {
-            double w = get_text_width(cells[k], 11.0, eNoCache);
+            double w   = get_text_width(cells[k], 11.0, eNoCache);
+            tRgb   col = !s->available ? kDim : (k == 5 || k == 6) ? ((saving < 0.0) ? kNoBattery : kPaid) : kText;
 
             text((k == 0 || !s->available) ? ((k == 0) ? MARGIN_X : MARGIN_X + 160.0) : MARGIN_X + kColumns[k].x - w, y,
-                 11.0, ((k == 5 || k == 6) && s->available) ? kPaid : col, cells[k]);
+                 11.0, col, cells[k]);
         }
 
         y += 16.0;
@@ -1422,9 +2199,9 @@ static void draw_scenarios(double width, double height) {
         double nameW = 150.0;
         double panel = (width - 2.0 * MARGIN_X - nameW) / 3.0;
 
-        snprintf(line, sizeof(line), "Solar + battery and the Now rows are as metered on your own tariff; the rest use Flexible "
-                 "Octopus, the plain tariff. Heat pump COP %.1f. The car: %.0f miles a year; petrol %.0f p/litre%s.", gCase.heatPumpCop, sc.miles, sc.petrolPence,
-                 sc.petrolFromPrices ? " (UK pump prices)" : " (Settings)");
+        snprintf(line, sizeof(line), "Solar + battery and Now: your own tariff; the rest: Flexible Octopus. "
+                 "Heat pump COP %.1f. The car: %.0f miles a year; petrol %.0f p/litre%s.%s", gCase.heatPumpCop, sc.miles, sc.petrolPence,
+                 sc.petrolFromPrices ? " (UK pump prices)" : " (Settings)", farm ? "" : " Solar farm: set its terms in Settings...");
         text(MARGIN_X, height - 24.0, 10.0, kDim, line);
 
         if (rowH < 8.0 || count == 0) {
@@ -1435,40 +2212,80 @@ static void draw_scenarios(double width, double height) {
             text(MARGIN_X, top + r * rowH + (rowH - 10.0) / 2.0 - 1.0, 10.0, kText, sc.scenarios[rows[r]].name);
         }
 
-        scenario_chart(MARGIN_X + nameW, panel - 10.0, top, rowH, "GBP a year", &sc, rows, count, 0);
+        scenario_chart(MARGIN_X + nameW, panel - 10.0, top, rowH, "£ a year", &sc, rows, count, 0);
         scenario_chart(MARGIN_X + nameW + panel, panel - 10.0, top, rowH, "kWh a year", &sc, rows,
                        count, 1);
         scenario_chart(MARGIN_X + nameW + 2.0 * panel, panel - 10.0, top, rowH, "kg CO2 a year", &sc, rows, count, 2);
     }
 }
 
+// notes §30
+static void car_month_tip(int hover, int first) {
+    const tAnalysisMonth * m        = (hover >= 0) ? &gView.analysis.months[first + hover] : NULL;
+    char                   name[16] = "";
+    double                 grid     = 0.0;
+    int                    sessions = 0;
+    int                    i        = 0;
+
+    if (m == NULL) {
+        return;
+    }
+
+    for (i = 0; i < gView.analysis.sessionCount; i++) {
+        sessions += (strncmp(gView.analysis.sessions[i].start, m->month, 7) == 0) ? 1 : 0;
+    }
+
+    grid = m->carKwh - m->carSolarKwh;
+    month_name(name, sizeof(name), m->month);
+    tip_start(name);
+    tip_line(kText, "Charged at home", "%.0f kWh", m->carKwh);
+    tip_line(kNoSystem, "From the grid", "%.0f kWh", grid);
+    tip_line(kPaid, "From the solar", "%.0f kWh", m->carSolarKwh);
+    tip_money(kText, "Cost", m->carPence);
+
+    if (grid > 0.5) {
+        tip_line(kText, "Grid rate", "%.1f p/kWh", m->carPence / grid);
+    }
+    tip_line(kText, "Sessions", "%d", sessions);
+
+    if (m->publicChargePence > 0.0) {
+        tip_money(kText, "Public charging, as well", m->publicChargePence);
+    }
+
+    if (m->carMeasuredDays < m->homeDays) {
+        tip_line(kDim, "Estimated", "%d of %d days", m->homeDays - m->carMeasuredDays, m->homeDays);
+    }
+}
+
 // notes §10: the charging sessions, from the zappi where it has records, and the car's months
 static void draw_car(double width, double height) {
-    char      line[300];
-    char      a[32];
-    char      since[17];
-    time_t    now      = time(NULL) - 365L * 24 * 3600;
-    struct tm local;
-    int       sessions = 0;
-    int       measured = 0;
-    double    kwh      = 0.0;
-    double    solar    = 0.0;
-    double    pence    = 0.0;
-    double    hours    = 0.0;
-    double    y        = 140.0;
+    char        line[300];
+    char        a[32];
+    char        name[96] = "";
+    char        month[8] = "";
+    tCasePeriod period;
+    int         sessions = 0;
+    int         measured = 0;
+    double      kwh      = 0.0;
+    double      solar    = 0.0;
+    double      pence    = 0.0;
+    double      hours    = 0.0;
+    double      y        = 134.0;
 
     draw_analysis_row();
+    draw_year_picker(width);
 
     if (still_reading(y)) {
         return;
     }
-    localtime_r(&now, &local);
-    strftime(since, sizeof(since), "%Y-%m-%d %H:%M", &local);
+    analysis_period(&gView.analysis, gYear, &period);
 
     for (int i = 0; i < gView.analysis.sessionCount; i++) {
         const tCarSession * s = &gView.analysis.sessions[i];
 
-        if (strcmp(s->start, since) >= 0) {
+        snprintf(month, sizeof(month), "%.7s", s->start);
+
+        if (analysis_in_period(&period, month)) {
             sessions++;
             measured += s->measured ? 1 : 0;
             kwh      += s->kwh;
@@ -1478,30 +2295,41 @@ static void draw_car(double width, double height) {
         }
     }
 
-    text(MARGIN_X, y, 18.0, kText, (sessions > 0 && measured == sessions) ? "Car charging, from the zappi" :
-         (measured > 0) ? "Car charging, from the zappi (estimated where it has no records)" : "Car charging (estimate)");
-    y += 30.0;
+    period_name(name, sizeof(name), period.sum.from, period.sum.to, period.years);
+    text(MARGIN_X, y, 18.0, kText, name);
+    y += 28.0;
 
-    if (sessions == 0) {
+    if (gView.analysis.sessionCount == 0) {
         text(MARGIN_X, y, TEXT_H + 1.0, kText,
              "No charging found yet: it needs the zappi's records (MyEnergi) or GivEnergy's detail for those days.");
         return;
     }
-    money(a, sizeof(a), pence, 0);
-    snprintf(line, sizeof(line), "In the last 12 months held: %d session%s, %.0f kWh (%.0f of it solar), costing %s "
-             "(%.1f p/kWh from the grid); a typical session %.1f kWh over %.1f hours.", sessions, plural(sessions), kwh,
-             solar, a, (kwh - solar > 0.0) ? pence / (kwh - solar) : 0.0, kwh / sessions, hours / sessions);
-    text(MARGIN_X, y, TEXT_H + 1.0, kText, line);
+
+    if (sessions > 0) {
+        double n = period.years;   // the mean year's
+
+        money(a, sizeof(a), pence / n, 0);
+        snprintf(line, sizeof(line), "The car took %.0f kWh at home for %s: %.1f p/kWh from the grid.", kwh / n, a,
+                 (kwh - solar > 0.0) ? pence / (kwh - solar) : 0.0);
+        text(MARGIN_X, y, 16.0, kPaid, line);
+        y += 24.0;
+        snprintf(line, sizeof(line), "%.0f session%s, typically %.1f kWh over %.1f hours. %.0f kWh came from the solar.", sessions / n, plural(sessions),
+                 kwh / sessions, hours / sessions, solar / n);
+        text(MARGIN_X, y, TEXT_H + 1.0, kText, line);
+    } else {
+        text(MARGIN_X, y, TEXT_H + 1.0, kText, "No charging in this period.");
+        y += 24.0;
+    }
     y += LINE_H;
-    text(MARGIN_X, y, TEXT_H, kDim, (measured == sessions)
+    text(MARGIN_X, y, TEXT_H, kDim, (measured == sessions && sessions > 0)
          ? "From the zappi's minute-by-minute records, the solar share from GivEnergy's surplus at the time; grid energy at each half hour's rate."
          : "Sessions marked est. are estimated: half hours of 5 kW or more of house use, less the house's own share. "
          "MyEnergi > Set Up... brings in the zappi's own records.");
 
     // notes §10: every month from the first with car data, the axis in round steps
     {
-        double top    = 250.0;
-        double bottom = 400.0;
+        double top    = 262.0;
+        double bottom = 404.0;
         double left   = MARGIN_X + 50.0;
         double right  = width - MARGIN_X;
         int    last   = gView.analysis.count - 1;
@@ -1532,7 +2360,15 @@ static void draw_car(double width, double height) {
 
         hi    = ceil(hi / step) * step;
         slotW = (right - left) / (last - first + 1);
-        text(MARGIN_X, top - 26.0, TEXT_H, kDim, "kWh charged by month (the current month so far)");
+        text(MARGIN_X, top - 26.0, TEXT_H, kDim, "kWh charged by month (the current month so far); bright: the period above");
+
+        {
+            static const char *const kLabels[2]  = {"from the grid", "from the solar"};
+            static const tRgb *const kColours[2] = {&kNoSystem, &kPaid};
+
+            draw_key(right, top - 26.0, kLabels, kColours, 2);
+        }
+        car_month_tip(hover_column((tRectangle){{left, top}, {right - left, bottom - top}}, last - first + 1), first);
 
         for (double v = 0.0; v <= hi + 0.001; v += step) {
             double gy = bottom - v / hi * (bottom - top);
@@ -1551,8 +2387,16 @@ static void draw_car(double width, double height) {
             char                   label[8];
 
             if (m->homeDays > 0) {
-                set_rgb_colour(kNoSystem);
-                render_rectangle(mainArea, (tRectangle){{x + slotW * 0.25, bottom - h}, {slotW * 0.5, fmax(1.0, h)}});
+                double sun  = fmin(1.0, (m->carKwh > 0.0) ? m->carSolarKwh / m->carKwh : 0.0) * h;
+                double fade = analysis_in_period(&period, m->month) ? 1.0 : 0.45;
+
+                set_rgba_colour((tRgba){kNoSystem.red, kNoSystem.green, kNoSystem.blue, fade});
+                render_rectangle(mainArea, (tRectangle){{x + slotW * 0.2, bottom - h + sun}, {slotW * 0.6, fmax(1.0, h - sun)}});
+
+                if (sun >= 0.5) {
+                    set_rgba_colour((tRgba){kPaid.red, kPaid.green, kPaid.blue, fade});
+                    render_rectangle(mainArea, (tRectangle){{x + slotW * 0.2, bottom - h}, {slotW * 0.6, sun}});
+                }
             }
             snprintf(label, sizeof(label), "%.4s", m->month);
 
@@ -1575,7 +2419,7 @@ static void draw_car(double width, double height) {
         }      kColumns[] = {{"Started", 120.0}, {"Until", 165.0}, {"Hours", 210.0}, {"kWh", 255.0}, {"Solar", 305.0},
                              {"Cost",    385.0}, {"p/kWh", 435.0}, {"",      470.0}};
         enum {kCount = sizeof(kColumns) / sizeof(kColumns[0])};
-        double top        = 450.0;
+        double top        = 440.0;
         double rowH       = 16.0;
         int    rows       = (int)((height - top - 46.0 - rowH) / rowH);
         double colW       = (width - 2.0 * MARGIN_X) / 2.0;
@@ -1643,6 +2487,7 @@ static void render_frame(void) {
 
     worker_snapshot(&gView);
     sLabelledCount = 0;
+    sTip.shown     = false;
     render_backend_clear((tRgb)RGB_BACKGROUND_GREY);
     draw_header();
     draw_tabs(width);
@@ -1656,12 +2501,18 @@ static void render_frame(void) {
         draw_log(width, height);
     } else if (gTab == eTabSavings) {
         draw_savings(width, height);
+    } else if (gTab == eTabOverTime) {
+        draw_over_time(width, height);
     } else if (gTab == eTabMonths) {
         draw_months(width, height);
     } else if (gTab == eTabScenarios) {
         draw_scenarios(width, height);
     } else {
         draw_car(width, height);
+    }
+
+    if (!gContextMenu.active) {
+        draw_tip(width, height);
     }
     render_menu_bar(gAppMenuBar, app_menu_bar_rect());
     synthlib_popups_render();
@@ -1732,6 +2583,22 @@ static bool hit(tRectangle r, tCoord up) {
     return inside(r, up) && inside(r, sPressAt);
 }
 
+// notes §29: and CAR's list goes to the year's last session, or the newest of all
+static void select_year(int year) {
+    int i = 0;
+
+    gYear      = year;
+    sCarScroll = 0.0;
+
+    if (year > 0) {
+        while (i < gView.analysis.sessionCount && strncmp(gView.analysis.sessions[i].start, gView.analysis.years[year].to, 7) > 0) {
+            i++;
+        }
+        sCarScroll = i;
+    }
+    synthlib_request_redraw();
+}
+
 static void on_mouse_button(tCoord coord, tMouseButton button, int mods) {
     set_modifier_state_from_glfw(mods);
 
@@ -1770,9 +2637,17 @@ static void on_mouse_button(tCoord coord, tMouseButton button, int mods) {
 
         for (int i = 0; i < eTabCount; i++) {
             if (hit(gTabRects[i], coord)) {
-                gTab = (tTab)i;
-                synthlib_request_redraw();
+                select_tab((tTab)i);
                 return;
+            }
+        }
+
+        if (gTab == eTabSavings || gTab == eTabCar || gTab == eTabScenarios) {   // notes §29
+            for (int i = 0; i < gYearRectCount; i++) {
+                if (hit(gYearRects[i], coord)) {
+                    select_year((i == gYearRectCount - 1) ? ANALYSIS_ALL_YEARS : i);
+                    return;
+                }
             }
         }
 
@@ -1800,7 +2675,7 @@ static void on_mouse_button(tCoord coord, tMouseButton button, int mods) {
 static void on_cursor(tCoord coord) {
     sCursor = coord;
 
-    if (sMouseHeld) {   // notes §25: the pressed look follows the mouse on and off the button
+    if (sMouseHeld || (gTab != eTabData && gTab != eTabMonths)) {   // notes §25: the pressed look follows the mouse; §30: so do the figures
         synthlib_request_redraw();
     }
 
@@ -1912,7 +2787,7 @@ void init_graphics(void) {
 
     if (tab != NULL) {
         gTab = (strcmp(tab, "savings") == 0) ? eTabSavings : (strcmp(tab, "months") == 0) ? eTabMonths :
-               (strcmp(tab, "car") == 0) ? eTabCar : (strcmp(tab, "scenarios") == 0) ? eTabScenarios : eTabData;
+               (strcmp(tab, "overtime") == 0) ? eTabOverTime : (strcmp(tab, "car") == 0) ? eTabCar : (strcmp(tab, "scenarios") == 0) ? eTabScenarios : eTabData;
     }
     init_font();
 }
@@ -1966,8 +2841,8 @@ static void backdoor_state(void) {
     char   text[8192];
     size_t used = 0;
 
-    used += (size_t)snprintf(text + used, sizeof(text) - used, "pid %d\ntab %s\nshot note %s\nheld %d at %.0f,%.0f, cursor %.0f,%.0f\nbuttons:\n",
-                             (int)getpid(), kTabTitles[gTab], sShotNote, sMouseHeld ? 1 : 0, sPressAt.x, sPressAt.y, sCursor.x,
+    used += (size_t)snprintf(text + used, sizeof(text) - used, "pid %d\nanalysed %d\nyear %d of %d\ntab %s\nshot note %s\nheld %d at %.0f,%.0f, cursor %.0f,%.0f\nbuttons:\n",
+                             (int)getpid(), (gView.analysed && !gView.analysing) ? 1 : 0, gYear, gView.analysis.yearCount, kTabTitles[gTab], sShotNote, sMouseHeld ? 1 : 0, sPressAt.x, sPressAt.y, sCursor.x,
                              sCursor.y);
 
     for (int i = 0; (i < sLabelledCount) && (used < sizeof(text) - 200); i++) {
@@ -2016,7 +2891,7 @@ static void backdoor_command(char * line) {
     } else if (strcasecmp(cmd, "TAB") == 0) {
         for (int i = 0; i < eTabCount; i++) {
             if (strcasecmp(kTabTitles[i], arg) == 0) {
-                gTab = (tTab)i;
+                select_tab((tTab)i);
                 backdoor_result("OK\n");
                 return;
             }

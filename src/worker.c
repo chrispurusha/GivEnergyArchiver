@@ -361,6 +361,9 @@ static void run_fetch(void) {
 }
 
 static void analyse(void) {   // notes §6
+    static tAnalysis fresh;   // notes §16: the figures shown stay until there are new ones
+    bool             built = false;
+
     pthread_mutex_lock(&sLock);
     sState.analysing = true;
     pthread_mutex_unlock(&sLock);
@@ -368,7 +371,11 @@ static void analyse(void) {   // notes §6
     if (sWakeUi != NULL) {
         sWakeUi();
     }
-    analysis_build(&sAnalysis);
+    built            = analysis_build(&fresh);
+
+    if (built) {
+        sAnalysis = fresh;
+    }
     pthread_mutex_lock(&sLock);
     sState.analysing = false;
     sState.analysed  = true;
@@ -395,7 +402,13 @@ static void * worker_main(void * unused) {
 
     http_set_cancel(fetch_stop_requested);
 
+    report_set_sink(worker_log);   // notes §16: until the archive is open, as on_report() reads it
+
     if (!archive_open(sArchivePath)) {
+        worker_log("The archive could not be opened: quit, see that the disk has room and that no other program holds it, and try again.");
+        pthread_mutex_lock(&sLock);
+        sState.analysed = true;   // not "Reading the archive..." for ever
+        pthread_mutex_unlock(&sLock);
         return NULL;
     }
     report_set_sink(on_report);
@@ -434,15 +447,13 @@ static void * worker_main(void * unused) {
         } else if (command == eCommandExportCsv) {
             char written[1024];
 
-            if (analysis_export_csv(path, written, sizeof(written))) {
-                tCaseSettings     settings;
-                static tScenarios scenarios;
+            if (analysis_export_csv(&sAnalysis, path, written, sizeof(written))) {
+                tCaseSettings settings;
 
                 pthread_mutex_lock(&sLock);
                 settings = sCase;
                 pthread_mutex_unlock(&sLock);
-                scenarios_compute(&sAnalysis, &settings, &scenarios);
-                scenarios_write_csv(written, &scenarios);
+                scenarios_write_csv(written, &sAnalysis, &settings);
                 report("Exported half-hours.csv, months.csv and scenarios.csv to %s", written);
             }
         } else if (command == eCommandExportArchive) {

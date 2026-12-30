@@ -51,13 +51,13 @@ typedef struct {
     double gas, gasP, gasBaseP, gasElecBaseP, gasElecP, gasG;
 } tYearSums;
 
-static void add_year(const tAnalysis * analysis, tScenarios * out, tYearSums * y) {
+static void add_year(const tAnalysis * analysis, const tCasePeriod * period, tScenarios * out, tYearSums * y) {
     memset(y, 0, sizeof(*y));
 
     for (int i = 0; i < analysis->caseCount; i++) {
         const tCaseMonth * c = &analysis->caseMonths[i];
 
-        if (strcmp(c->month, out->from) < 0 || strcmp(c->month, out->to) > 0) {
+        if (!analysis_in_period(period, c->month)) {
             continue;
         }
 
@@ -95,15 +95,16 @@ static void add_year(const tAnalysis * analysis, tScenarios * out, tYearSums * y
         }
 
         if (c->gasSlots >= 48) {
-            double k = (c->daysInMonth * 48.0) / c->gasSlots;
+            double k = c->gasFromMonthly ? 1.0 : (c->daysInMonth * 48.0) / c->gasSlots;   // the whole month's already
 
             out->monthsGas++;
-            y->gas          += c->gasKwh * k;
-            y->gasP         += c->gasPence * k;
-            y->gasBaseP     += c->gasBasePence * k;
-            y->gasElecBaseP += c->gasElecBasePence * k;
-            y->gasElecP     += c->gasElecPence * k;
-            y->gasG         += c->gasGrams * k;
+            out->monthsGasSpread += c->gasFromMonthly ? 1 : 0;
+            y->gas               += c->gasKwh * k;
+            y->gasP              += c->gasPence * k;
+            y->gasBaseP          += c->gasBasePence * k;
+            y->gasElecBaseP      += c->gasElecBasePence * k;
+            y->gasElecP          += c->gasElecPence * k;
+            y->gasG              += c->gasGrams * k;
         }
     }
 }
@@ -163,7 +164,8 @@ static void public_charging(const tAnalysis * analysis, const tCaseSettings * se
         }
     }
 
-    out->publicKwh = (settings->publicPencePerKwh > 0.0) ? out->publicPence / settings->publicPencePerKwh : 0.0;
+    out->publicPence /= out->years;
+    out->publicKwh    = (settings->publicPencePerKwh > 0.0) ? out->publicPence / settings->publicPencePerKwh : 0.0;
 }
 
 static tScenario * set(tScenarios * out, tScenarioId id, const char * name, const char * note) {
@@ -176,16 +178,29 @@ static tScenario * set(tScenarios * out, tScenarioId id, const char * name, cons
 }
 
 // notes §4: each scenario from the same year of half hours
-bool scenarios_compute(const tAnalysis * analysis, const tCaseSettings * settings, tScenarios * out) {
-    const tCaseYear * cy = &analysis->caseYear;
+bool scenarios_compute(const tAnalysis * analysis, const tCaseSettings * settings, int year, tScenarios * out) {
+    tCasePeriod       period;
+    const tCaseYear * cy = &period.sum;
     tYearSums         y;
     double            litres, petrolP, petrolKg, publicKg, gasKg, hpFactor, credit, carRate, saving;
     tScenario *       s;
 
     memset(out, 0, sizeof(*out));
+
+    if (!analysis_period(analysis, year, &period)) {
+        return false;
+    }
+    out->years                   = period.years;
     snprintf(out->from, sizeof(out->from), "%s", cy->from);
     snprintf(out->to, sizeof(out->to), "%s", cy->to);
-    add_year(analysis, out, &y);
+    add_year(analysis, &period, out, &y);
+
+    for (int i = 0; i < analysis->count; i++) {
+        const tAnalysisMonth * m = &analysis->months[i];
+
+        out->monthsNoMeter += (analysis_in_period(&period, m->month) && m->modelSlots >= 48 && m->meterSlots == 0) ? 1 : 0;
+        out->monthsNoZappi += (analysis_in_period(&period, m->month) && m->modelSlots >= 48 && m->carMeasuredDays < m->daysInMonth / 2) ? 1 : 0;
+    }
 
     if (out->monthsModelled == 0) {
         return false;
@@ -335,41 +350,63 @@ bool scenarios_compute(const tAnalysis * analysis, const tCaseSettings * setting
     return true;
 }
 
-// notes §5
-bool scenarios_write_csv(const char * folder, const tScenarios * scenarios) {
-    char   path[1200];
-    FILE * file;
-    double base = scenario_total_pence(&scenarios->scenarios[eScenarioBaseline]);
+// notes §5: every year, newest first, then the mean of them
+bool scenarios_write_csv(const char * folder, const tAnalysis * analysis, const tCaseSettings * settings) {
+    static tScenarios years[ANALYSIS_MAX_YEARS + 1];
+    char              path[1200];
+    FILE *            file  = NULL;
+    double            base  = 0.0;
+    double            total = 0.0;
+    int               count = 0;
+    int               n     = 0;
+    int               i     = 0;
 
+    for (n = 0; n < analysis->yearCount; n++) {
+        count += scenarios_compute(analysis, settings, n, &years[count]) ? 1 : 0;
+    }
+
+    if (count > 1) {
+        count += scenarios_compute(analysis, settings, ANALYSIS_ALL_YEARS, &years[count]) ? 1 : 0;
+    }
     snprintf(path, sizeof(path), "%s/scenarios.csv", folder);
     file = fopen(path, "w");
 
     if (file == NULL) {
         return false;
     }
-    fprintf(file, "scenario,home energy GBP,car GBP,standing charges GBP,total GBP,saving against baseline GBP,"
+    fprintf(file, "from,to,years averaged,scenario,home energy GBP,car GBP,standing charges GBP,total GBP,saving against baseline GBP,"
             "saving %%,grid electricity kWh,export kWh,gas kWh,petrol litres,kg CO2,assumes\n");
 
-    for (int i = 0; i < eScenarioCount; i++) {
-        const tScenario * s = &scenarios->scenarios[i];
+    for (n = 0; n < count; n++) {
+        base = scenario_total_pence(&years[n].scenarios[eScenarioBaseline]);
 
-        if (!s->available) {
-            continue;
+        for (i = 0; i < eScenarioCount; i++) {
+            const tScenario * s = &years[n].scenarios[i];
+
+            if (!s->available) {
+                continue;
+            }
+            total = scenario_total_pence(s);
+            fprintf(file, "%s,%s,%d,\"%s\",%.2f,%.2f,%.2f,%.2f,%.2f,%.1f,%.0f,%.0f,%.0f,%.0f,%.0f,\"%s\"\n", years[n].from, years[n].to,
+                    years[n].years, s->name, s->homePence / 100.0, s->carPence / 100.0, s->standingPence / 100.0, total / 100.0,
+                    (base - total) / 100.0, (base > 0.0) ? (base - total) / base * 100.0 : 0.0, s->elecKwh, s->exportKwh,
+                    s->gasKwh, s->petrolLitres, s->kgCo2, s->note);
         }
-        fprintf(file, "\"%s\",%.2f,%.2f,%.2f,%.2f,%.2f,%.1f,%.0f,%.0f,%.0f,%.0f,%.0f,\"%s\"\n", s->name, s->homePence / 100.0,
-                s->carPence / 100.0, s->standingPence / 100.0, scenario_total_pence(s) / 100.0,
-                (base - scenario_total_pence(s)) / 100.0, (base > 0.0) ? (base - scenario_total_pence(s)) / base * 100.0 : 0.0,
-                s->elecKwh, s->exportKwh, s->gasKwh, s->petrolLitres, s->kgCo2,
-                s->note);
     }
 
-    fprintf(file, "\nyear,%s to %s\nmonths with GivEnergy detail,%d\nmonths with gas readings,%d\n"
-            "self-sufficiency,%.3f\nmean grid intensity g/kWh,%.0f\nmiles,%.0f\npayback years,%.1f\n"
-            "solar farm payback years,%.1f\nsolar and inverter payback years,%.1f\nbattery payback years,%.1f\npetrol pence a litre,%.1f,%s\n", scenarios->from, scenarios->to, scenarios->monthsModelled,
-            scenarios->monthsGas, scenarios->selfSufficiency, scenarios->meanIntensity, scenarios->miles,
-            scenarios->paybackYears, scenarios->farmPaybackYears, scenarios->solarPaybackYears,
-            scenarios->batteryPaybackYears, scenarios->petrolPence,
-            scenarios->petrolFromPrices ? "UK pump prices (DESNZ) weighted by charging" : "setting");
+    fprintf(file, "\nfrom,to,years averaged,months with GivEnergy detail,months with gas,of those from monthly readings,"
+            "months with GivEnergy's import,months with the car estimated,self-sufficiency,mean grid intensity g/kWh,miles,payback years,"
+            "solar farm payback years,solar and inverter payback years,battery payback years,petrol pence a litre,petrol from\n");
+
+    for (n = 0; n < count; n++) {
+        const tScenarios * y = &years[n];
+
+        fprintf(file, "%s,%s,%d,%d,%d,%d,%d,%d,%.3f,%.0f,%.0f,%.1f,%.1f,%.1f,%.1f,%.1f,%s\n", y->from, y->to, y->years,
+                y->monthsModelled, y->monthsGas, y->monthsGasSpread, y->monthsNoMeter, y->monthsNoZappi, y->selfSufficiency, y->meanIntensity,
+                y->miles, y->paybackYears, y->farmPaybackYears, y->solarPaybackYears, y->batteryPaybackYears, y->petrolPence,
+                y->petrolFromPrices ? "UK pump prices (DESNZ) weighted by charging" : "setting");
+    }
+
     fclose(file);
     return true;
 }

@@ -45,6 +45,9 @@ bool choose_folder(const char * title, char * out, size_t outSize);
 void reveal_in_finder(const char * path);
 void open_url(const char * url);
 
+// notes §6: a white pound sign, RGBA, to sit level with SynthLib text of that height in pixels; free() it. NULL if it cannot
+unsigned char * rasterise_pound(int height, int * width, int * rows);
+
 #ifdef __cplusplus
 }
 #endif

@@ -14,7 +14,7 @@ mean export rate.
 
 ## 2. A year from fewer months
 
-The year is the last twelve complete months. Each month with enough electricity detail (a day's worth of modelled
+The year is twelve complete months, the last unless another is picked (§11). Each month with enough electricity detail (a day's worth of modelled
 half hours) is scaled to its whole length, then the months held are scaled to twelve (12 / months modelled); gas
 the same by its own months. Until all twelve are held the tab says how many months it rests on: a year scaled up
 from winter months, say, overstates use and understates solar.
@@ -98,3 +98,14 @@ grid's intensity in the half hour: solar and battery (the house's grid import av
 emissions the exported kWh displaced) and the EV (petrol for the same miles, less the grid charging's emissions and
 the public charging's at the year's mean intensity). The car's solar counts with solar and battery, as in the
 money. Tariffs have no part: the same kWh, whatever they cost.
+
+## 11. Any year, or the mean of them (2026-12-30)
+
+`scenarios_compute()` takes the case year (`analysis.c` notes §17): 0 the newest, 1 the one before, or
+`ANALYSIS_ALL_YEARS`. The mean is the sums over all the months held, scaled to twelve, with the standing charges and
+public charging a year; the parts of §8 and §10 still add up exactly. `scenarios.csv` has every year and the mean,
+with the year in the first columns, and a second table of what each rests on: the months modelled, those with gas
+from monthly readings, those with GivEnergy's import, and those with the car estimated.
+
+Prices move between years as much as use does (2023's plain tariff was much dearer), so a measure's saving in one
+year says little about the next; the mean, or the hover box's list by year, is the fairer guide to payback.

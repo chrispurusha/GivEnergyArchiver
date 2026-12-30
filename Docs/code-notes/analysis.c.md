@@ -130,3 +130,30 @@ study's petrol car (`scenarios.c` notes §6).
 ## 16. Public charging (2026-12-13)
 
 Each month's public charging (`octoFetch.c` notes §13) is copied into `publicChargePence` with the bills.
+
+## 17. Case years (2026-12-30)
+
+`years[]` holds the last twelve complete months, then each twelve before them, newest first, with the standing
+charges of each. The newest is always there, scaled up when it is short of months (§6); an earlier one only when all
+twelve of its months are modelled and have a baseline rate, and the first that is not ends the list. The baseline
+tariff starts in November 2022, so that is as far back as a year can begin. `analysis_period()` gives one of them, or
+with `ANALYSIS_ALL_YEARS` the span of them all, whose figures are then the mean a year: one mild winter or dear
+tariff counts for less in it than in any single year. SAVINGS, CAR and SCENARIOS all use it.
+
+Where the smart meter's half hours are not held, GivEnergy's own import and export stand in (§1). `meterSlots`
+counts the half hours that are the meter's, so the window can say which months rest on GivEnergy alone. Over a year
+the two agree within a few per cent (§12), and so do GivEnergy's and the bills'.
+
+## 18. Gas before the half hours (2026-12-30)
+
+A month with no gas half hours takes its kWh from the meter's readings, or the bills where the readings do not span
+it (the rule of §13 and §14), and spreads them over the month's half hours. The shape is the household's own: the mean
+of each half hour of the day over the same month of the years that are held, or level where that month never is. It
+matters only to the heat pump, whose electricity is priced and its emissions counted at the half hour the gas was
+burnt. `gasFromMonthly` marks such a month; it needs no scaling, and MONTHS still shows it as a reading.
+
+## 19. Time (2026-12-30)
+
+Nearly all of the time goes in reading JSON. The zappi's minutes are read only where there was any charging, and
+the standing charges are summed once by month rather than searched for again in every month. The temporary tables
+stay until the next analysis, so Export CSV writes from them instead of making them again.

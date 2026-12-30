@@ -92,3 +92,9 @@ answer has been stored (`archive_get_page_time()`), not at every refresh.
 
 After the readings (§14), a day still without half hours that lies within the import bills' span (both ends
 included) is marked `WORKER_DAY_BILLS`, drawn lilac on the Octopus bar.
+
+## 16. When something goes wrong (2026-12-30)
+
+An analysis is made aside and replaces the last only when it finishes, so a failed or interrupted one no longer
+empties the window. If the archive cannot be opened, the reason goes to the log on DATA (it went to stdout, which
+nobody sees in an app) and the tabs stop saying that it is being read.

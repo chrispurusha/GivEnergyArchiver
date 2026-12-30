@@ -15,7 +15,7 @@ like Osmoser's, plus a command line front end in `tools/` for scheduled runs. GP
 ## Building
 
 ```
-./do-build            # GivEnergyArchiver.app, Release, universal; installs in /Applications (--no-install)
+./do-build            # GivEnergyArchiver.app, Release, universal; installs in /Applications and removes the build's copy (--no-install keeps it there)
 ./tools/do-tools      # build/givarchiver, the command line front end
 ./do-uncrustify       # after editing sources
 ```

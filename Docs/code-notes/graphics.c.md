@@ -60,6 +60,8 @@ writes only where the owner points it.
 
 ## 9. SAVINGS and MONTHS
 
+(Since 2026-12-30 any year can be shown: §29, §31.)
+
 SAVINGS: the last twelve complete months as metered, then the savings over the months GivEnergy's detail covers
 (`analysis.c` notes §6). The headline says "a year" only when all twelve are modelled; until then it names how many
 months it covers, so one winter month is never passed off as a year. Under it a bar chart of the last 24 complete
@@ -69,8 +71,7 @@ table, newest first.
 
 CAR (§10) follows them.
 
-SynthLib's glyph atlas is ASCII, so a pound sign would draw as "?": amounts are written "GBP". Adding Latin-1 to
-the atlas is a SynthLib change for every project.
+Amounts have a pound sign since 2026-12-30 (§33); they were written "GBP" before.
 
 ## 10. CAR
 
@@ -202,3 +203,62 @@ pixels); `BUTTON` finds a button by its label among those drawn in the last fram
 label; the first of the three "Set Up..." is GivEnergy's), and `STATE` lists them with the press state and the last
 log lines. `SCREENSHOT` is answered after the next frame is drawn. With the variable set the loop wakes ten times a
 second instead of twice.
+
+## 27. OVER TIME (2026-12-24)
+
+Costs and savings as they build up, from the first month with all three costs to the last. Above, three running totals
+of the energy cost: paid, without the battery, without solar or battery, in SAVINGS' colours. The tinted gaps between
+them are what the battery and the solar have saved. Below, each month's saving, stacked; a month in which the battery
+cost more than it saved goes under the line. The headline is the saving over the months shown, not since the system
+was fitted, and as a share of its cost when Settings has one.
+
+All three lines count the same half hours (`analysis.c` notes §4), each month scaled to its whole length as SAVINGS'
+year is, so the last twelve months here add up to the figure there. A month without GivEnergy's detail adds nothing
+to any line, and a note says how many there are. The current month is left out. Standing charges, gas and the EV's
+saving against petrol are not in it. The saving is on the owner's own tariff, so it differs a little from SCENARIOS',
+whose baseline is the plain one.
+
+The chart draws itself in from the left (SynthLib's `animation.h`) when the tab is chosen and when the figures change:
+the totals at the ends of the lines count up as they go. Pointing at a month gives its figures along the bottom.
+`progress_of()` finishes any animation for the Screenshot button and `GE_SCREENSHOT`, so a picture is never part way;
+the backdoor's `SCREENSHOT` takes what is on screen, so a test can see the movement. `GE_TAB=overtime` opens on the tab.
+
+## 28. SCENARIOS' bars glide (2026-12-24)
+
+When a setting or the figures change, the bars move from where they were to their new lengths in half a second, so it
+can be seen which ones a setting affects. They are kept by scenario as shares of the longest bar, so resizing the
+window does not start them. The figures beside them are the new ones at once.
+
+## 29. The year picker (2026-12-30)
+
+SAVINGS, CAR and SCENARIOS show one case year (`analysis.c` notes §17), picked by the buttons at the right: one a
+year, named by the year it ends in, and Average. The choice is shared, so moving between the tabs keeps it. It is not
+kept between launches: the newest year is where to start. With only one year there are no buttons. On CAR the months
+of the period are bright, and the list goes to the last session of the year picked.
+
+## 30. The hover box (2026-12-30)
+
+Pointing at any chart gives the figures of what is under the mouse in a box beside it. A tab fills `sTip` as it draws
+and `draw_tip()` draws it last, over everything, moved to stay in the window. `hover_column()` finds and lights the
+month. A bar on SCENARIOS also lists its saving in each year. OVER TIME's line of figures at the bottom became this.
+
+## 31. SAVINGS by year (2026-12-30)
+
+The sentences of figures became a table, a row a year and the mean, the one shown lit. The chart is the months of
+the year shown, or of every year for Average.
+
+## 32. SCENARIOS' summary (2026-12-30)
+
+Each line of the summary has what it is about at its left. "Based on" says what the year rests on where that is not
+half hours measured throughout, orange when something is missing and grey when something stands in for it. The farm's
+rows are left out until its terms are given. A saving below nothing is orange, not green. In the tables the pound sign is
+in the heading, not in every cell. An amount below nothing is written "-£53", and one that rounds to nothing has no
+sign.
+
+## 33. The pound sign (2026-12-30)
+
+Amounts were written "GBP", and "-GBP 53" was hard to read. SynthLib's glyph atlas is ASCII and every project shares
+it, so the sign is made here instead: `text()`, the one place the window draws text, puts two spaces where each one
+is, which in Arial are exactly as wide, and draws a texture of the real glyph over them (`misc.mm` notes §6), tinted
+by the text's colour. `get_text_width()` measures it as "?", which is that width too, so right-aligned columns stay
+true. The CSV files still say GBP in their headings.

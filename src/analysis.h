@@ -24,6 +24,8 @@
 #include <stdbool.h>
 
 #define ANALYSIS_MAX_MONTHS      (120)
+#define ANALYSIS_MAX_YEARS       (10)     // notes §17: case years, twelve months each
+#define ANALYSIS_ALL_YEARS       (-1)     // ... and the mean of them all
 #define ANALYSIS_MAX_SESSIONS    (2500)   // graphics notes §21: every session, for the CAR list
 
 // One calendar month (local time). Money in pence, VAT included; energy in kWh.
@@ -32,6 +34,7 @@ typedef struct {
     int    days;              // days in the month with any metered half hour
     int    daysInMonth;
     int    meteredSlots;      // half hours with an import reading and an import rate
+    int    meterSlots;        // half hours whose import is the meter's own, not GivEnergy's (notes §1)
     int    modelSlots;        // ... and the house's use and solar from GivEnergy (notes §3)
     double importKwh;         // metered, every metered half hour
     double exportKwh;
@@ -103,6 +106,7 @@ typedef struct {
     double intensitySum;      // with intensitySlots, the mean intensity
     int    intensitySlots;
     int    gasSlots;          // gas: half hours with a reading
+    bool   gasFromMonthly;    // notes §18: none, the month's reading or bill spread over it instead
     double gasKwh;
     double gasPence;          // at the actual gas rate
     double gasBasePence;      // at the baseline gas rate
@@ -114,16 +118,15 @@ typedef struct {
     double carGridGrams;      // the car's grid charging's emissions
 } tCaseMonth;
 
-// Standing charges over the case year, pence (notes §11).
+// One case year and its standing charges, pence (notes §11, §17).
 typedef struct {
-    char   from[8];           // the last twelve complete months
+    char   from[8];           // twelve complete months
     char   to[8];
     int    days;
     double baseElec;
     double baseGas;
     double elec;
     double gas;
-    double gasFactor;         // kWh per unit the gas meter reports: 1, or about 11.2 for m3 (notes §10)
 } tCaseYear;
 
 typedef struct {
@@ -133,18 +136,31 @@ typedef struct {
     tCarSession    sessions[ANALYSIS_MAX_SESSIONS]; // newest first
     int            caseCount;
     tCaseMonth     caseMonths[ANALYSIS_MAX_MONTHS]; // oldest first
-    tCaseYear      caseYear;
+    int            yearCount;
+    tCaseYear      years[ANALYSIS_MAX_YEARS];       // newest first: the last twelve complete months, the twelve before...
+    double         gasFactor;                       // kWh per unit the gas meter reports: 1, or about 11.2 for m3 (notes §10)
 } tAnalysis;
 
 // Both run on the worker thread, which owns the archive.
 bool analysis_build(tAnalysis * out);
-bool analysis_export_csv(const char * folder, char * written, int writtenSize);
+bool analysis_export_csv(tAnalysis * analysis, const char * folder, char * written, int writtenSize);
 
-// A year's figures from the last twelve complete months, each month scaled up to its whole length (notes §6).
+// notes §17: a case year, or ANALYSIS_ALL_YEARS for the mean of them all
+typedef struct {
+    int       years;          // how many it covers
+    tCaseYear sum;            // from the first to the last, the standing charges a year
+} tCasePeriod;
+
+bool analysis_period(const tAnalysis * analysis, int year, tCasePeriod * period);
+bool analysis_in_period(const tCasePeriod * period, const char * month);
+
+// A year's figures over a period, each month scaled up to its whole length (notes §6).
 typedef struct {
     char   from[8];
     char   to[8];
-    int    monthsModelled;    // of the twelve
+    int    years;             // more than one: every figure below but the counts is the mean a year
+    int    monthsModelled;    // of twelve for each
+    int    gridEstimated;     // months whose import is GivEnergy's own, for want of the meter's half hours
     int    modelDays;         // whole days' worth of model half hours
     double energyPence;       // as metered, not scaled
     double standingPence;
@@ -156,6 +172,6 @@ typedef struct {
     int    carDays;
 } tAnalysisYear;
 
-bool analysis_year(const tAnalysis * analysis, const char * currentMonth, tAnalysisYear * year);
+bool analysis_year(const tAnalysis * analysis, int which, tAnalysisYear * year);
 
 #endif // __ANALYSIS_H__

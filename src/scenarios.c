@@ -20,6 +20,7 @@
 
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "scenarios.h"
@@ -36,6 +37,12 @@ void case_settings_defaults(tCaseSettings * settings) {   // notes §1: typical 
     settings->publicPencePerKwh   = 70.0;
     settings->heatPumpCop         = 3.0;
     settings->boilerEfficiency    = 0.9;
+}
+
+double system_cost(const tCaseSettings * settings) {   // notes §7
+    double parts = settings->solarPounds + settings->inverterPounds + settings->batteryPounds;
+
+    return (parts > 0.0) ? parts : settings->installPounds;
 }
 
 double scenario_total_pence(const tScenario * scenario) {
@@ -326,8 +333,7 @@ bool scenarios_compute(const tAnalysis * analysis, const tCaseSettings * setting
     out->partStanding            = (cy->baseElec + cy->baseGas) - (cy->elec + cy->gas);
 
     // notes §7: the whole system, and its parts where their costs are given
-    out->systemPounds            = settings->solarPounds + settings->inverterPounds + settings->batteryPounds;
-    out->systemPounds            = (out->systemPounds > 0.0) ? out->systemPounds : settings->installPounds;
+    out->systemPounds            = system_cost(settings);
 
     if (out->systemPounds > 0.0 && saving > 0.0 && out->haveBaseline) {
         double solo  = scenario_total_pence(&out->scenarios[eScenarioBaseline]) - scenario_total_pence(&out->scenarios[eScenarioSolar]);
@@ -346,6 +352,168 @@ bool scenarios_compute(const tAnalysis * analysis, const tCaseSettings * setting
 
     if (settings->farmPounds > 0.0 && settings->farmKwhPerYear * credit > 0.0) {
         out->farmPaybackYears = settings->farmPounds * 100.0 / (settings->farmKwhPerYear * credit);
+    }
+    return true;
+}
+
+// The complete months from the first modelled to the last: how many, and where they start
+static int span_months(const tAnalysis * analysis, const char * current, int * first) {
+    int last = -1;
+
+    *first = -1;
+
+    for (int i = 0; i < analysis->count && strcmp(analysis->months[i].month, current) < 0; i++) {
+        if (analysis->months[i].modelSlots >= 48) {
+            *first = (*first < 0) ? i : *first;
+            last   = i;
+        }
+    }
+
+    return (*first < 0) ? 0 : last - *first + 1;
+}
+
+// notes §12
+int scenarios_co2_months(const tAnalysis * analysis, const tCaseSettings * settings, const char * current, tCo2Month * out) {
+    double total[3] = {0.0, 0.0, 0.0};
+    int    first    = 0;
+    int    count    = span_months(analysis, current, &first);
+
+    for (int i = 0; i < count; i++) {
+        const tAnalysisMonth * m = &analysis->months[first + i];
+        const tCaseMonth *     c = NULL;
+        tCo2Month *            p = &out[i];
+
+        memset(p, 0, sizeof(*p));
+        snprintf(p->month, sizeof(p->month), "%s", m->month);
+
+        for (int j = 0; j < analysis->caseCount && c == NULL; j++) {
+            c = (strcmp(analysis->caseMonths[j].month, m->month) == 0) ? &analysis->caseMonths[j] : NULL;
+        }
+
+        if (c != NULL && c->modelSlots >= 48) {
+            double k         = (c->daysInMonth * 48.0) / c->modelSlots;
+            double publicKwh = (settings->publicPencePerKwh > 0.0) ? m->publicChargePence / settings->publicPencePerKwh : 0.0;
+            double carKwh    = c->carKwh * k + publicKwh;
+            double miles     = (settings->annualMiles <= 0.0) ? carKwh * settings->evMilesPerKwh
+                                                              : (carKwh > 0.0) ? settings->annualMiles / 12.0 : 0.0;
+            double litres    = (settings->mpg > 0.0) ? miles / settings->mpg * LITRES_PER_GALLON : 0.0;
+
+            p->modelled     = true;
+            p->ownIntensity = (c->intensitySlots > 0);
+            p->intensity    = p->ownIntensity ? c->intensitySum / c->intensitySlots
+                                              : (c->houseKwh > 0.0) ? c->houseGrams / c->houseKwh : 0.0;
+            p->kg[0]        = (c->houseGrams - c->housePaidGrams - c->exportGrams - (c->carGrams - c->carGridGrams)) * k / 1000.0;
+            p->kg[1]        = c->exportGrams * k / 1000.0;
+            p->kg[2]        = litres * PETROL_KG_PER_LITRE - (c->carGridGrams * k + publicKwh * p->intensity) / 1000.0;
+        }
+
+        for (int j = 0; j < 3; j++) {
+            total[j]   += p->kg[j];
+            p->total[j] = total[j];
+        }
+    }
+
+    return count;
+}
+
+double break_even_month(const tBreakEven * b, int index, double yearly) {
+    int calendar = (atoi(b->from + 5) - 1 + index) % 12;
+
+    return (b->yearly > 0.0) ? b->calendar[calendar] * yearly / b->yearly : 0.0;
+}
+
+// The months from the start until the cost is met, at so much a year from here; 0 when not in reach
+static int months_to_reach(const tBreakEven * b, double yearly) {
+    double total = b->saved;
+
+    for (int i = b->held; yearly > 0.0 && i < b->held + BREAK_EVEN_MONTHS; i++) {
+        total += break_even_month(b, i, yearly);
+
+        if (total >= b->install) {
+            return i + 1;
+        }
+    }
+
+    return 0;
+}
+
+// notes §13
+bool scenarios_break_even(const tAnalysis * analysis, const tCaseSettings * settings, const char * current, tBreakEven * out) {
+    tCasePeriod period;
+    bool        average  = false;   // the case years' months make the average year, as on SAVINGS
+    int         first    = 0;
+    int         seen[12] = {0};
+    int         counted  = 0;
+    int         years    = 0;
+
+    memset(out, 0, sizeof(*out));
+    out->held    = span_months(analysis, current, &first);
+    out->install = system_cost(settings);
+
+    if (out->held == 0) {
+        return false;
+    }
+    average      = analysis_period(analysis, ANALYSIS_ALL_YEARS, &period);
+    snprintf(out->from, sizeof(out->from), "%s", analysis->months[first].month);
+    snprintf(out->to, sizeof(out->to), "%s", analysis->months[first + out->held - 1].month);
+
+    for (int i = 0; i < out->held; i++) {
+        const tAnalysisMonth * m        = &analysis->months[first + i];
+        int                    calendar = (atoi(m->month + 5) + 11) % 12;
+        double                 saving   = 0.0;
+
+        if (m->modelSlots < 48) {
+            out->missing++;
+            continue;
+        }
+        saving      = (m->noSystemPence - m->paidPence) * m->daysInMonth * 48.0 / m->modelSlots / 100.0;
+        out->saved += saving;
+
+        if (!average || analysis_in_period(&period, m->month)) {
+            out->calendar[calendar] += saving;
+            seen[calendar]++;
+            counted++;
+        }
+
+        if (out->at == 0 && out->install > 0.0 && out->saved >= out->install) {   // it has already
+            out->at = out->soonest = out->latest = i + 1;
+        }
+    }
+
+    {
+        double mean = 0.0;
+
+        for (int i = 0; i < 12; i++) {
+            mean += (counted > 0) ? out->calendar[i] / counted : 0.0;
+        }
+
+        for (int i = 0; i < 12; i++) {   // a calendar month never held is taken as the mean one
+            out->calendar[i] = (seen[i] > 0) ? out->calendar[i] / seen[i] : mean;
+            out->yearly     += out->calendar[i];
+        }
+    }
+
+    for (int i = 0; i < analysis->yearCount; i++) {
+        tAnalysisYear year;
+        double        saving = 0.0;
+
+        if (!analysis_year(analysis, i, &year) || year.monthsModelled < 12) {
+            continue;
+        }
+        saving     = (year.noSystemPence - year.paidPence) / 100.0;
+        out->best  = (years == 0) ? saving : fmax(out->best, saving);
+        out->worst = (years == 0) ? saving : fmin(out->worst, saving);
+        years++;
+    }
+
+    if (years < 2) {
+        out->best = out->worst = 0.0;
+    }
+
+    if (out->at == 0 && out->install > 0.0) {
+        out->at      = months_to_reach(out, out->yearly);
+        out->soonest = months_to_reach(out, out->best);
+        out->latest  = months_to_reach(out, out->worst);
     }
     return true;
 }

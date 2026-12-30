@@ -28,7 +28,7 @@ One line per item. Plan and reasoning are in `design.md`.
 - Case study: heat pump sized from the house (radiators, rooms) rather than the gas alone; the heat pump using solar
 - Pound sign: Latin-1 in SynthLib's glyph atlas would replace the app's own (`graphics.c` notes §33); affects every project
 - Intelligent Octopus dispatches (GraphQL completedDispatches) so day-time smart charging is priced at the night rate
-- Savings: battery cycles and round-trip loss, self-consumption, payback so far
+- Savings: battery cycles and round-trip loss, self-consumption
 - Charts for presenting: save a chart as an image
 - Car charging: check the 5 kW threshold against known charging sessions
 - Command line: export-csv, export-archive, import-archive

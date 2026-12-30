@@ -262,3 +262,24 @@ it, so the sign is made here instead: `text()`, the one place the window draws t
 is, which in Arial are exactly as wide, and draws a texture of the real glyph over them (`misc.mm` notes §6), tinted
 by the text's colour. `get_text_width()` measures it as "?", which is that width too, so right-aligned columns stay
 true. The CSV files still say GBP in their headings.
+
+## 34. OVER TIME's views (2026-12-30)
+
+OVER TIME has three, picked by the buttons at the right: Costs (§27), Break-even (§35) and CO2 (§36). Each draws
+itself in when picked. They cover the same months: the complete ones, from the first with GivEnergy's detail to the
+last. The view is not kept between launches.
+
+## 35. Break-even (2026-12-30)
+
+What the system has saved so far, rising towards a level line at what it cost, and dashed from the last month held to
+where it is heading (`scenarios.c` notes §13). It counts up to the cost, not up from a debt, so nothing on it is
+negative. The point where they meet is marked with its month. The tinted band runs from every year being like the
+best case year to every year being like the worst. With no cost in Settings it asks for one.
+
+The saving is Costs' own, the energy on the owner's tariff with the system against without it, so "saved so far" is
+the same figure on both. SCENARIOS' payback is against the plain tariff, so its years differ a little.
+
+## 36. CO2 (2026-12-30)
+
+The CO2 saved so far, its three parts one on another, and each month's below (`scenarios.c` notes §12). A part that
+cost CO2 in a month goes under the line.

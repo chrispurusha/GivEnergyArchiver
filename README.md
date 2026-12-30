@@ -32,7 +32,7 @@ own charging records. After that **Fetch History** fetches them all, newest firs
 of each request.
 
 **SAVINGS** shows each year held, and an average one - what you paid, and what it would have cost without the battery and without the
-system - with a chart by month; **OVER TIME** shows the costs and savings building up month by month; **MONTHS** has the figures behind it, and **CAR** the car's charging sessions.
+system - with a chart by month; **OVER TIME** shows the costs and savings building up month by month, when the system breaks even, and the CO2 saved; **MONTHS** has the figures behind it, and **CAR** the car's charging sessions.
 **SCENARIOS** compares each measure (solar, battery, EV, heat pump) alone and together. SAVINGS, CAR and SCENARIOS can
 show any whole year held, or the average; point at a chart for its figures. **File > Export Analysis as CSV...** writes
 them for a spreadsheet. **File > Export Archive...** and **Import Archive...** move the archive to another Mac (it

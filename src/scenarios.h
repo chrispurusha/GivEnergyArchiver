@@ -115,4 +115,39 @@ bool scenarios_compute(const tAnalysis * analysis, const tCaseSettings * setting
 double scenario_total_pence(const tScenario * scenario);
 bool scenarios_write_csv(const char * folder, const tAnalysis * analysis, const tCaseSettings * settings);   // scenarios.csv
 
+// notes §12: the CO2 saved in one month, in the parts of notes §10
+typedef struct {
+    char   month[8];
+    bool   modelled;         // false: no GivEnergy detail, nothing counted
+    bool   ownIntensity;     // false: the mean of all the months held stands in for the grid's
+    double kg[3];            // solar and battery, export, EV
+    double total[3];         // ... up to the end of this month
+    double intensity;        // g/kWh
+} tCo2Month;
+
+// notes §13: when the savings reach what the system cost, pounds
+typedef struct {
+    char   from[8];          // the months counted, complete ones only
+    char   to[8];
+    int    held;             // how many, any without detail included
+    int    missing;          // ... those
+    double install;          // 0: not given
+    double saved;
+    double yearly;           // a year at the mean of each calendar month
+    double calendar[12];     // ... January first
+    double best;             // the dearest and cheapest case years' savings; 0 with fewer than two
+    double worst;
+    int    at;               // months after the start of `from` to the end of the month it breaks even; 0: not in reach
+    int    soonest;          // ... were every year the best one
+    int    latest;           // ... or the worst
+} tBreakEven;
+
+#define BREAK_EVEN_MONTHS    (480)   // looked no further ahead than this
+
+double system_cost(const tCaseSettings * settings);
+// The complete months, those before `current` (YYYY-MM), from the first with GivEnergy's detail to the last
+int scenarios_co2_months(const tAnalysis * analysis, const tCaseSettings * settings, const char * current, tCo2Month * out);
+bool scenarios_break_even(const tAnalysis * analysis, const tCaseSettings * settings, const char * current, tBreakEven * out);
+double break_even_month(const tBreakEven * b, int index, double yearly);   // the saving expected in a month, by its index from `from`
+
 #endif // __SCENARIOS_H__

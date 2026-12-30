@@ -122,7 +122,7 @@ The charging is grouped into **sessions** (half hours up to an hour apart) and s
 cost and rate, and the kWh charged by month.
 
 It is shown in the SAVINGS, MONTHS and CAR tabs and exported as CSV (one row per half hour, and the months), for charts
-of one's own in a spreadsheet. Still to come: battery cycles and round-trip loss, self-consumption, payback.
+of one's own in a spreadsheet. Still to come: battery cycles and round-trip loss, self-consumption.
 
 ## 6. The application
 
@@ -141,7 +141,7 @@ each with the same actions.
     coloured held / part held / no data / not fetched.
   - A **log** of each request and what came back.
 - **SAVINGS** - the typical year and a bar chart of the last 24 months (paid, without battery, without system).
-- **OVER TIME** - the energy cost so far, paid against without battery and without system, and each month's saving.
+- **OVER TIME** - the energy cost so far, paid against without battery and without system, and each month's saving; when the savings meet the system's cost; the CO2 saved.
 - **MONTHS** - the months behind it as a table.
 - **CAR** - the charging sessions, their cost, and kWh charged by month.
 - Menus: **File** (Export Archive..., Import Archive..., Export Analysis as CSV..., Show Archive in Finder, Quit),

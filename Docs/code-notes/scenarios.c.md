@@ -109,3 +109,23 @@ from monthly readings, those with GivEnergy's import, and those with the car est
 
 Prices move between years as much as use does (2023's plain tariff was much dearer), so a measure's saving in one
 year says little about the next; the mean, or the hover box's list by year, is the fairer guide to payback.
+
+## 12. CO2 by month (2026-12-30)
+
+`scenarios_co2_months()` gives the parts of §10 for each month, scaled to its whole length, with running totals. A
+year's months add up to that year's figure in SCENARIOS, except that the EV's public charging is taken at the month's
+mean intensity rather than the year's, a difference of a kilogram or two. A set miles a year is shared evenly over the
+months with any charging. A month with no carbon intensity of its own uses the mean of all that is held, and is
+counted so the window can say so. What it took to make the panels, the battery and the car is not in it.
+
+## 13. Break-even (2026-12-30)
+
+`scenarios_break_even()` adds up the energy saved, on the owner's own tariff, over the complete months held, then
+carries on from the last one until the total meets the cost (§7). Each month to come is taken as the mean of that
+calendar month over the case years, so a year is the Average on SAVINGS and summer still saves more than winter. The
+same shape at the best and the worst case year's total gives the soonest and latest dates. With no case year, all the
+months held are averaged; a calendar month never held is taken as the mean one.
+
+It starts from the first month with GivEnergy's detail, not from when the system was fitted: anything saved before
+that is not known, which makes the date a little late if anything. Prices, wear and interest are taken as unchanged.
+Past 40 years it says there is no break-even.

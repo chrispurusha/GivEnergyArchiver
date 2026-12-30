@@ -72,3 +72,18 @@ and failed once signed ad-hoc. Each build has its own code hash, and macOS refus
 behind "the token is not stored" and the keys seeming to be forgotten after a build. `do-build` therefore leaves
 the app unsigned on Intel (`GIVENERGYARCHIVER_SIGN=1` signs it anyway); Apple Silicon must run signed code, so it
 still signs there, and the problem may show there too. A stable signing identity would be the general fix.
+
+## 10. One identity for every build (2026-12-30)
+
+Unsigned (§9), each build is still a different program to macOS, so each one was asked about, and "Allow" rather than
+"Always Allow" meant every launch. Tried in a throwaway keychain with prompts off: a second build, unsigned or ad-hoc,
+is refused the item the first one saved; signed with the same self-made certificate it reads it straight away.
+
+`do-build` now signs with SynthLib's `tools/sign-local`, as the sibling projects do, which uses the certificate
+"Local App Signing" when the keychain has one. The first certificate-signed build is asked about once, and those
+after it are not. Without the certificate `do-build` says so and does as §9.
+
+The app also looks after itself: it first reads with prompts off, and asks only when refused. If it is refused again
+straight after a read the owner allowed, the permission was for that once, so it saves the item again as its own and
+that build is not asked about again. A permission that lasts is left alone, so the app and `givarchiver` do not take
+the item from each other.

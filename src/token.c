@@ -20,6 +20,7 @@
 
 #include <CoreFoundation/CoreFoundation.h>
 #include <Security/Security.h>
+#include <pthread.h>
 #include <stdio.h>
 
 #include "report.h"
@@ -70,8 +71,7 @@ static CFMutableDictionaryRef keychain_query(const char * accountName) {   // no
     return query;
 }
 
-// `status` (may be NULL) gets the Keychain's answer: errSecItemNotFound is the only safe "nothing there" (notes §7)
-static bool keychain_read_status(const char * accountName, char * out, size_t outSize, OSStatus * status) {
+static bool keychain_read_once(const char * accountName, char * out, size_t outSize, OSStatus * status) {
     CFMutableDictionaryRef query  = keychain_query(accountName);
     CFTypeRef              result = NULL;
     bool                   found  = false;
@@ -99,10 +99,6 @@ static bool keychain_read_status(const char * accountName, char * out, size_t ou
     return found;
 }
 
-static bool keychain_read(const char * accountName, char * out, size_t outSize) {
-    return keychain_read_status(accountName, out, outSize, NULL);
-}
-
 static bool keychain_write(const char * accountName, const char * label, const char * value) {
     CFMutableDictionaryRef query = keychain_query(accountName);
     CFDataRef              data  = CFDataCreate(NULL, (const UInt8 *)value, (CFIndex)strlen(value));
@@ -121,6 +117,54 @@ static bool keychain_write(const char * accountName, const char * label, const c
         report("Could not save to the Keychain (error %d)", (int)status);
     }
     return status == errSecSuccess;
+}
+
+static void keychain_may_ask(bool may) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"   // the login keychain has no newer way
+    SecKeychainSetUserInteractionAllowed(may);
+#pragma clang diagnostic pop
+}
+
+// `status` (may be NULL) gets the Keychain's answer: errSecItemNotFound is the only safe "nothing there" (notes §7)
+// notes §10: read without asking; if macOS must ask and its permission does not last, save the item as this build's own
+static bool keychain_read_status(const char * accountName, char * out, size_t outSize, OSStatus * status) {
+    static pthread_mutex_t lock   = PTHREAD_MUTEX_INITIALIZER;   // the setting is the whole process's
+    OSStatus               answer = errSecSuccess;
+    bool                   found  = false;
+
+    pthread_mutex_lock(&lock);
+    keychain_may_ask(false);
+    found = keychain_read_once(accountName, out, outSize, &answer);
+    keychain_may_ask(true);
+
+    if (answer != errSecSuccess && answer != errSecItemNotFound) {
+        found = keychain_read_once(accountName, out, outSize, &answer);
+
+        if (found) {
+            char     again[BUNDLE_SIZE] = "";
+            OSStatus silent             = errSecSuccess;
+
+            keychain_may_ask(false);
+            keychain_read_once(accountName, again, sizeof(again), &silent);
+            keychain_may_ask(true);
+            memset(again, 0, sizeof(again));
+
+            if (silent != errSecSuccess && !keychain_write(accountName, GE_APP_NAME " keys", out)) {
+                keychain_write(accountName, GE_APP_NAME " keys", out);   // once more, rather than lose the keys
+            }
+        }
+    }
+    pthread_mutex_unlock(&lock);
+
+    if (status != NULL) {
+        *status = answer;
+    }
+    return found;
+}
+
+static bool keychain_read(const char * accountName, char * out, size_t outSize) {
+    return keychain_read_status(accountName, out, outSize, NULL);
 }
 
 static bool keychain_forget(const char * accountName) {

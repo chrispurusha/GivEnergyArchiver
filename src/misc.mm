@@ -220,3 +220,79 @@ bool choose_folder(const char * title, char * out, size_t outSize) {
     panel.allowsMultipleSelection = NO;
     return [panel runModal] == NSModalResponseOK && panel_path(panel.URL, out, outSize);
 }
+
+// notes §6
+unsigned char * rasterise_pound(int height, int * width, int * rows) {
+    CTFontRef       font     = NULL;
+    CGContextRef    context  = NULL;
+    CGColorSpaceRef grey     = NULL;
+    unsigned char * cover    = NULL;
+    unsigned char * pixels   = NULL;
+    UniChar         c        = 0;
+    CGGlyph         glyph    = 0;
+    CGPoint         at       = CGPointZero;
+    CGRect          bounds   = CGRectZero;
+    double          ascent   = 0.0;
+    double          descent  = 0.0;
+    double          em       = 0.0;
+    int             baseline = 0;
+    int             i        = 0;
+
+    font     = CTFontCreateWithName(CFSTR("ArialMT"), 1000.0, NULL);
+
+    if (font == NULL || height < 4) {
+        if (font != NULL) {
+            CFRelease(font);
+        }
+        return NULL;
+    }
+
+    for (c = 33; c < 127; c++) {   // SynthLib's height is the tallest and deepest of these
+        if (CTFontGetGlyphsForCharacters(font, &c, &glyph, 1)) {
+            bounds  = CTFontGetBoundingRectsForGlyphs(font, kCTFontOrientationHorizontal, &glyph, NULL, 1);
+            ascent  = fmax(ascent, CGRectGetMaxY(bounds));
+            descent = fmax(descent, -CGRectGetMinY(bounds));
+        }
+    }
+
+    CFRelease(font);
+    em       = height * 1000.0 / (ascent + descent);
+    font     = CTFontCreateWithName(CFSTR("ArialMT"), em, NULL);
+    c        = 0x00A3;
+    *width   = (int)ceil(em * 0.556) + 1;
+    *rows    = height + 1;
+    baseline = (int)lround(height * ascent / (ascent + descent));   // rows from the top
+    cover    = (unsigned char *)calloc((size_t)*width ** rows, 1);
+    pixels   = (unsigned char *)malloc((size_t)*width ** rows * 4);
+    grey     = CGColorSpaceCreateDeviceGray();
+    context  = (cover != NULL) ? CGBitmapContextCreate(cover, *width, *rows, 8, *width, grey, kCGImageAlphaNone) : NULL;
+
+    if (context == NULL || pixels == NULL || font == NULL || !CTFontGetGlyphsForCharacters(font, &c, &glyph, 1)) {
+        free(pixels);
+        pixels = NULL;
+    } else {
+        CGContextSetGrayFillColor(context, 1.0, 1.0);
+        CGContextSetShouldSmoothFonts(context, false);
+        at = CGPointMake(0.0, *rows - baseline);
+        CTFontDrawGlyphs(font, &glyph, &at, 1, context);
+        CGContextFlush(context);
+
+        for (i = 0; i < *width ** rows; i++) {
+            pixels[i * 4]     = 255;
+            pixels[i * 4 + 1] = 255;
+            pixels[i * 4 + 2] = 255;
+            pixels[i * 4 + 3] = cover[i];
+        }
+    }
+
+    if (context != NULL) {
+        CGContextRelease(context);
+    }
+
+    if (font != NULL) {
+        CFRelease(font);
+    }
+    CGColorSpaceRelease(grey);
+    free(cover);
+    return pixels;
+}

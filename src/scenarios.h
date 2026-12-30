@@ -75,8 +75,12 @@ typedef struct {
 typedef struct {
     char      from[8];
     char      to[8];
-    int       monthsModelled;   // of twelve, with GivEnergy detail
-    int       monthsGas;        // of twelve, with gas readings
+    int       years;            // notes §11: more than one: the mean year of them all
+    int       monthsModelled;   // of twelve for each year, with GivEnergy detail
+    int       monthsGas;        // ... with gas readings
+    int       monthsGasSpread;  // ... of those, from the monthly reading or bill (analysis notes §18)
+    int       monthsNoMeter;    // ... with GivEnergy's import and export, for want of the meter's half hours
+    int       monthsNoZappi;    // ... with the car estimated for want of the zappi's records
     bool      haveBaseline;
     bool      haveIntensity;
     double    meanIntensity;    // g/kWh over the modelled half hours
@@ -106,8 +110,9 @@ typedef struct {
     tScenario scenarios[eScenarioCount];
 } tScenarios;
 
-bool scenarios_compute(const tAnalysis * analysis, const tCaseSettings * settings, tScenarios * out);
+// `year` counts back from the newest, 0; or ANALYSIS_ALL_YEARS
+bool scenarios_compute(const tAnalysis * analysis, const tCaseSettings * settings, int year, tScenarios * out);
 double scenario_total_pence(const tScenario * scenario);
-bool scenarios_write_csv(const char * folder, const tScenarios * scenarios);   // scenarios.csv
+bool scenarios_write_csv(const char * folder, const tAnalysis * analysis, const tCaseSettings * settings);   // scenarios.csv
 
 #endif // __SCENARIOS_H__

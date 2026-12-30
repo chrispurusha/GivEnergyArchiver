@@ -299,5 +299,6 @@ The scenarios are as §10.2 with these choices (`code-notes/scenarios.c.md` §4)
 do not change the tariff use Flexible Octopus; Solar + battery and the "Now" rows (the system as it is) are as metered on the household's own
 tariff, since the battery's worth is mostly that tariff; the heat pump takes the gas's heat at the boiler's
 efficiency over the COP, priced at the half hour the gas was burnt. The year is the last twelve complete months,
-scaled up from the months held until all twelve are, and the tab says so. The car's solar share comes from
+scaled up from the months held until all twelve are, and the tab says so; since 2026-12-30 each earlier whole year
+and the mean of them all can be picked too (`code-notes/analysis.c.md` §17). The car's solar share comes from
 GivEnergy's surplus, not the zappi's "diverted" count (`code-notes/analysis.c.md` §8).

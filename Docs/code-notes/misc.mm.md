@@ -33,3 +33,8 @@ cost, petrol price and mpg, the EV's miles, heat pump COP, boiler efficiency, th
 supplies the labels and values and keeps them in the prefs (`graphics.c` notes §14); a field that is not a number,
 or is negative, is taken as 0.
 
+## 6. The pound sign (2026-12-30)
+
+`rasterise_pound()` draws it with Core Text in Arial, the font SynthLib loads on the Mac, at the size SynthLib would:
+its text height is the tallest ascent plus the deepest descent of the printable ASCII characters, so those are
+measured here too, for the size and the baseline. White, with the coverage as alpha, as SynthLib's own glyphs are.

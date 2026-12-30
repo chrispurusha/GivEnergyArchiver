@@ -57,6 +57,8 @@ static const char * kBuild[] = {
     "DROP TABLE IF EXISTS temp.an_ci",
     "DROP TABLE IF EXISTS temp.an_gasraw",
     "DROP TABLE IF EXISTS temp.an_gas",
+    "DROP TABLE IF EXISTS temp.an_gasmonth",
+    "DROP TABLE IF EXISTS temp.an_gasfill",
     "DROP TABLE IF EXISTS temp.an_case",
     "DROP TABLE IF EXISTS temp.an_gascase",
 
@@ -162,14 +164,16 @@ static const char * kBuild[] = {
     "    + coalesce(json_extract(r.value, '$.h3b'), 0) AS boost,"
     "   coalesce(json_extract(r.value, '$.h1d'), 0) + coalesce(json_extract(r.value, '$.h2d'), 0)"
     "    + coalesce(json_extract(r.value, '$.h3d'), 0) AS divert"
-    "  FROM pages pg, json_each(pg.body, '$.\"U' || pg.serial || '\"') r WHERE pg.kind = 'myenergi-minutes')"
+    "  FROM pages pg, json_each(pg.body, '$.\"U' || pg.serial || '\"') r WHERE pg.kind = 'myenergi-minutes'"
+    // notes §19: most minutes have no charging, and reading every field of them took longest of all
+    "   AND (instr(r.value, '\"h1') OR instr(r.value, '\"h2') OR instr(r.value, '\"h3')))"
     " WHERE yr IS NOT NULL GROUP BY slot",
 
     "CREATE TEMP TABLE an_hh AS"
     " WITH slots AS (SELECT slot FROM an_oct UNION SELECT slot FROM an_ge UNION SELECT slot FROM an_flows"
     "  UNION SELECT slot FROM an_zap),"
     " j AS (SELECT s.slot,"
-    "   coalesce(o.imp, g.gi, f.f3 + f.f4) AS imp,"
+    "   coalesce(o.imp, g.gi, f.f3 + f.f4) AS imp, (o.imp IS NOT NULL) AS fromMeter,"
     "   coalesce(o.exp, g.ge, f.f2 + f.f6, 0) AS exp,"
     "   coalesce(g.home, f.f0 + f.f3 + f.f5) AS home,"
     "   coalesce(g.solar, f.f0 + f.f1 + f.f2) AS solar,"
@@ -247,15 +251,35 @@ static const char * kGasCheck =
     "   json_each(pg.body, '$.properties') pr, json_each(pr.value, '$.gas_meter_points') mp"
     "   WHERE pg.kind = 'octopus-account')";
 
+// notes §18: a month with no half hours takes its reading or bill, burnt through the day as the same month of other years
+static const char * kGasFill  =
+    "DROP TABLE IF EXISTS temp.an_gasheld;"
+    "DROP TABLE IF EXISTS temp.an_gasprof;"
+    "CREATE TEMP TABLE an_gasheld AS SELECT strftime('%Y-%m', slot, 'localtime') AS m, count(*) AS n"
+    " FROM an_gasraw GROUP BY m;"
+    "CREATE TEMP TABLE an_gasprof (at TEXT PRIMARY KEY, w REAL);"
+    "INSERT INTO an_gasprof SELECT strftime('%m %H:%M', slot, 'localtime') AS at, avg(raw) FROM an_gasraw GROUP BY at;"
+    // part of a day's profile would put all the gas in it: burn evenly instead
+    "DELETE FROM an_gasprof WHERE substr(at, 1, 2) IN"
+    " (SELECT substr(at, 1, 2) FROM an_gasprof GROUP BY 1 HAVING count(*) < 48 OR sum(w) <= 0);"
+    "CREATE TEMP TABLE an_gasfill AS"
+    " WITH s AS MATERIALIZED (SELECT slot, strftime('%Y-%m', slot, 'localtime') AS m,"
+    "   strftime('%m %H:%M', slot, 'localtime') AS at FROM an_hh),"
+    " w AS (SELECT s.slot, s.m, n.kwh, coalesce(p.w, 1.0) AS w FROM s JOIN an_gasmonth n ON n.m = s.m"
+    "   LEFT JOIN an_gasprof p ON p.at = s.at"
+    "   WHERE s.m NOT IN (SELECT m FROM an_gasheld WHERE n >= 48))"
+    " SELECT slot, kwh * w / sum(w) OVER (PARTITION BY m) AS kwh FROM w;";
+
 static const char * kGasBuild =
-    "CREATE TEMP TABLE an_gascase AS SELECT g.slot AS slot, g.raw * %f AS kwh,"
+    "CREATE TEMP TABLE an_gascase AS SELECT g.slot AS slot, g.kwh AS kwh, g.filled AS filled,"
     "  (SELECT p FROM an_grates WHERE standing = 0 AND t0 <= g.slot AND t1 > g.slot ORDER BY t0 DESC LIMIT 1) AS rg,"
     "  (SELECT p FROM an_base WHERE fuel = 'G' AND standing = 0 AND t0 <= g.slot AND t1 > g.slot"
     "   ORDER BY t0 DESC LIMIT 1) AS gb,"
     "  (SELECT p FROM an_base WHERE fuel = 'E' AND standing = 0 AND t0 <= g.slot AND t1 > g.slot"
     "   ORDER BY t0 DESC LIMIT 1) AS eb,"
     "  h.ri AS ri, coalesce(c.g, (SELECT avg(g) FROM an_ci)) AS ci"
-    " FROM an_gasraw g LEFT JOIN an_hh h ON h.slot = g.slot LEFT JOIN an_ci c ON c.slot = g.slot";
+    " FROM (SELECT slot, raw * %f AS kwh, 0 AS filled FROM an_gasraw UNION ALL SELECT slot, kwh, 1 FROM an_gasfill) g"
+    " LEFT JOIN an_hh h ON h.slot = g.slot LEFT JOIN an_ci c ON c.slot = g.slot";
 
 static const char * kCase     =
     "WITH e AS (SELECT strftime('%Y-%m', slot, 'localtime') AS m, count(*) AS n, sum(home) AS home, sum(house) AS house,"
@@ -270,20 +294,21 @@ static const char * kCase     =
     "  sum(CASE WHEN cik THEN ci END) AS ciSum, sum(cik) AS ciN"
     "  FROM an_case GROUP BY m),"
     " g AS (SELECT strftime('%Y-%m', slot, 'localtime') AS m, count(*) AS n, sum(kwh) AS kwh, sum(kwh * rg) AS p,"
-    "  sum(kwh * gb) AS baseP, sum(kwh * eb) AS elecBaseP, sum(kwh * coalesce(ri, eb)) AS elecP, sum(kwh * ci) AS ciG"
+    "  sum(kwh * gb) AS baseP, sum(kwh * eb) AS elecBaseP, sum(kwh * coalesce(ri, eb)) AS elecP, sum(kwh * ci) AS ciG,"
+    "  max(filled) AS filled"
     "  FROM an_gascase GROUP BY m),"
     " ms AS (SELECT m FROM e UNION SELECT m FROM g)"
     " SELECT ms.m, CAST(strftime('%d', date(ms.m || '-01', '+1 month', '-1 day')) AS INTEGER),"
     "  e.n, e.home, e.house, e.solar, e.imp, e.exp, e.car, e.carGrid, e.carSolar, e.soloImp, e.soloExp,"
     "  e.baseP, e.soloP, e.housePaidP, e.paidP, e.exportP, e.carGridP, e.carSolarP,"
     "  e.houseG, e.soloG, e.housePaidG, e.carG, e.netG, e.ciSum, e.ciN,"
-    "  g.n, g.kwh, g.p, g.baseP, g.elecBaseP, g.elecP, g.ciG, e.houseTariffP, e.expG, e.carGridG"
+    "  g.n, g.kwh, g.p, g.baseP, g.elecBaseP, g.elecP, g.ciG, e.houseTariffP, e.expG, e.carGridG, g.filled"
     " FROM ms LEFT JOIN e ON e.m = ms.m LEFT JOIN g ON g.m = ms.m ORDER BY ms.m";
 
-// notes §11: standing charges for each day of the last twelve complete months
+// notes §11, §17: standing charges for each day of a case year, from ?1 to before ?2
 static const char * kCaseYear =
-    "WITH RECURSIVE d(day) AS (SELECT date('now', 'localtime', 'start of month', '-12 months')"
-    "  UNION ALL SELECT date(day, '+1 day') FROM d WHERE date(day, '+1 day') < date('now', 'localtime', 'start of month')),"
+    "WITH RECURSIVE d(day) AS (SELECT date('now', 'localtime', 'start of month', ?1)"
+    "  UNION ALL SELECT date(day, '+1 day') FROM d WHERE date(day, '+1 day') < date('now', 'localtime', 'start of month', ?2)),"
     " n AS (SELECT day, datetime(day, '+12 hours') AS noon FROM d)"
     " SELECT strftime('%Y-%m', min(day)), strftime('%Y-%m', max(day)), count(*),"
     "  sum((SELECT p FROM an_base WHERE fuel = 'E' AND standing = 1 AND t0 <= noon AND t1 > noon ORDER BY t0 DESC LIMIT 1)),"
@@ -293,22 +318,24 @@ static const char * kCaseYear =
     " FROM n";
 
 static const char * kMonths   =
-    "SELECT strftime('%Y-%m', slot, 'localtime') AS m,"
+    "WITH dd AS (SELECT DISTINCT date(slot, 'localtime') AS day FROM an_hh WHERE metered),"
+    " st AS MATERIALIZED (SELECT substr(day, 1, 7) AS sm, sum((SELECT p FROM an_standing"
+    "   WHERE t0 <= datetime(day, '+12 hours') AND t1 > datetime(day, '+12 hours') ORDER BY t0 DESC LIMIT 1)) AS p"
+    "   FROM dd GROUP BY sm)"
+    " SELECT strftime('%Y-%m', slot, 'localtime') AS m,"
     " count(DISTINCT CASE WHEN metered THEN date(slot, 'localtime') END),"
     " CAST(strftime('%d', date(strftime('%Y-%m-01', slot, 'localtime'), '+1 month', '-1 day')) AS INTEGER),"
     " sum(metered), sum(model),"
     " sum(CASE WHEN metered THEN imp END), sum(CASE WHEN metered THEN exp END),"
     " sum(CASE WHEN metered THEN imp * ri - exp * re END),"
-    " (SELECT sum((SELECT p FROM an_standing WHERE t0 <= d.noon AND t1 > d.noon ORDER BY t0 DESC LIMIT 1))"
-    "   FROM (SELECT DISTINCT datetime(date(h2.slot, 'localtime'), '+12 hours') AS noon FROM an_hh h2"
-    "   WHERE h2.metered AND strftime('%Y-%m', h2.slot, 'localtime') = strftime('%Y-%m', h.slot, 'localtime')) d),"
+    " (SELECT p FROM st WHERE sm = strftime('%Y-%m', h.slot, 'localtime')),"
     " sum(CASE WHEN model THEN home END), sum(CASE WHEN model THEN solar END),"
     " sum(car), sum(carGrid * ri),"
     " sum(CASE WHEN model THEN imp * ri - exp * re END),"
     " sum(CASE WHEN model THEN max(home - solar, 0) * ri - max(solar - home, 0) * re END),"
     " sum(CASE WHEN model THEN home * ri END),"
     " count(DISTINCT CASE WHEN home IS NOT NULL OR zcover THEN date(slot, 'localtime') END),"
-    " sum(carSolar), count(DISTINCT CASE WHEN zcover THEN date(slot, 'localtime') END)"
+    " sum(carSolar), count(DISTINCT CASE WHEN zcover THEN date(slot, 'localtime') END), sum(fromMeter)"
     " FROM an_hh h GROUP BY m ORDER BY m";
 
 // notes §12: GivEnergy's grid import against the meter's, where both have the half hour
@@ -329,6 +356,8 @@ static const char * kSessions =
     "  count(*), sum(car), sum(coalesce(cost, 0)), sum(ri IS NOT NULL), sum(carSolar), min(zcover)"
     " FROM g GROUP BY grp ORDER BY min(slot) DESC";
 
+static bool         sTables; // notes §19: the temporary tables are those of the last analysis
+
 static bool exec_all(sqlite3 * db) {
     for (size_t i = 0; i < sizeof(kBuild) / sizeof(kBuild[0]); i++) {
         char * error = NULL;
@@ -348,6 +377,153 @@ static double column(sqlite3_stmt * statement, int c) {
 }
 
 // notes §10, §11
+static int days_in(const char * month) {
+    static const int kDays[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    int              y       = atoi(month);
+    int              m       = atoi(month + 5);
+
+    if (m < 1 || m > 12) {
+        return 30;
+    }
+    return (m == 2 && ((y % 4 == 0 && y % 100 != 0) || y % 400 == 0)) ? 29 : kDays[m - 1];
+}
+
+static bool run_sql(sqlite3 * db, const char * sql, const char * what) {
+    char * error = NULL;
+
+    if (sqlite3_exec(db, sql, NULL, NULL, &error) != SQLITE_OK) {
+        report("Analysis failed at %s: %s", what, (error != NULL) ? error : "?");
+        sqlite3_free(error);
+        return false;
+    }
+    return true;
+}
+
+// notes §18: the months' gas from the meter's readings, and from the bills where those do not span the month
+static bool build_gas_months(sqlite3 * db) {
+    static tRegisterHistory history;
+    sqlite3_stmt *          statement = NULL;
+    bool                    held      = false;
+    int                     source    = 0;
+    int                     i         = 0;
+
+    if (  !run_sql(db, "CREATE TEMP TABLE an_gasmonth (m TEXT PRIMARY KEY, kwh REAL)", "the gas readings")
+       || sqlite3_prepare_v2(db, "INSERT OR IGNORE INTO an_gasmonth VALUES (?1, ?2)", -1, &statement, NULL) != SQLITE_OK) {
+        return false;
+    }
+
+    for (source = 0; source < 2; source++) {
+        held = (source == 0) ? octo_register_history(&history) : octo_bill_history(&history);
+
+        for (i = 0; held && i < history.count; i++) {
+            const tRegisterMonth * month = &history.months[i];
+            int                    days  = days_in(month->month);
+
+            if (month->days[OCTO_REG_GAS] < days - 1) {
+                continue;
+            }
+            sqlite3_bind_text(statement, 1, month->month, -1, SQLITE_TRANSIENT);
+            sqlite3_bind_double(statement, 2, month->kwh[OCTO_REG_GAS] * days / month->days[OCTO_REG_GAS]);
+            sqlite3_step(statement);
+            sqlite3_reset(statement);
+        }
+    }
+
+    sqlite3_finalize(statement);
+    return run_sql(db, kGasFill, "the gas by month");
+}
+
+// notes §17: every one of the twelve months modelled, with a baseline to compare it with
+static bool whole_year(const tAnalysis * analysis, const tCaseYear * year) {
+    int whole = 0;
+    int i     = 0;
+
+    for (i = 0; i < analysis->caseCount; i++) {
+        const tCaseMonth * c = &analysis->caseMonths[i];
+
+        if (  strcmp(c->month, year->from) >= 0 && strcmp(c->month, year->to) <= 0 && c->modelSlots >= 48
+           && c->baseElecPence > 0.0) {
+            whole++;
+        }
+    }
+
+    return whole == 12;
+}
+
+// notes §17: the last twelve complete months, then each twelve before them that is whole
+static bool build_years(sqlite3 * db, tAnalysis * out) {
+    sqlite3_stmt * statement = NULL;
+    char           from[16]  = "";
+    char           to[16]    = "";
+    int            i         = 0;
+
+    if (sqlite3_prepare_v2(db, kCaseYear, -1, &statement, NULL) != SQLITE_OK) {
+        report("Analysis failed: %s", sqlite3_errmsg(db));
+        return false;
+    }
+
+    for (i = 0; i < ANALYSIS_MAX_YEARS; i++) {
+        tCaseYear * y = &out->years[i];
+
+        snprintf(from, sizeof(from), "-%d months", 12 * (i + 1));
+        snprintf(to, sizeof(to), "-%d months", 12 * i);
+        sqlite3_bind_text(statement, 1, from, -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(statement, 2, to, -1, SQLITE_TRANSIENT);
+
+        if (sqlite3_step(statement) != SQLITE_ROW || sqlite3_column_text(statement, 0) == NULL) {
+            break;
+        }
+        snprintf(y->from, sizeof(y->from), "%s", (const char *)sqlite3_column_text(statement, 0));
+        snprintf(y->to, sizeof(y->to), "%s", (const char *)sqlite3_column_text(statement, 1));
+        y->days        = sqlite3_column_int(statement, 2);
+        y->baseElec    = column(statement, 3);
+        y->baseGas     = column(statement, 4);
+        y->elec        = column(statement, 5);
+        y->gas         = column(statement, 6);
+        sqlite3_reset(statement);
+
+        if (i > 0 && !whole_year(out, y)) {
+            memset(y, 0, sizeof(*y));
+            break;
+        }
+        out->yearCount = i + 1;
+    }
+
+    sqlite3_finalize(statement);
+    return true;
+}
+
+bool analysis_period(const tAnalysis * analysis, int year, tCasePeriod * period) {
+    int first = (year == ANALYSIS_ALL_YEARS) ? 0 : year;
+    int last  = (year == ANALYSIS_ALL_YEARS) ? analysis->yearCount - 1 : year;
+    int i     = 0;
+
+    memset(period, 0, sizeof(*period));
+
+    if (first < 0 || last < first || last >= analysis->yearCount) {
+        return false;
+    }
+    period->years = last - first + 1;
+    snprintf(period->sum.from, sizeof(period->sum.from), "%s", analysis->years[last].from);
+    snprintf(period->sum.to, sizeof(period->sum.to), "%s", analysis->years[first].to);
+
+    for (i = first; i <= last; i++) {
+        const tCaseYear * y = &analysis->years[i];
+
+        period->sum.days     += y->days;
+        period->sum.baseElec += y->baseElec / period->years;
+        period->sum.baseGas  += y->baseGas / period->years;
+        period->sum.elec     += y->elec / period->years;
+        period->sum.gas      += y->gas / period->years;
+    }
+
+    return true;
+}
+
+bool analysis_in_period(const tCasePeriod * period, const char * month) {
+    return strcmp(month, period->sum.from) >= 0 && strcmp(month, period->sum.to) <= 0;
+}
+
 static bool build_case(sqlite3 * db, tAnalysis * out) {
     sqlite3_stmt * statement;
     double         gasYear = 0.0;
@@ -366,8 +542,12 @@ static bool build_case(sqlite3 * db, tAnalysis * out) {
         factor = (aq > 0.0) ? ((fabs(gasYear * GAS_M3_TO_KWH - aq) < fabs(gasYear - aq)) ? GAS_M3_TO_KWH : 1.0)
                  : ((gasYear < 3000.0) ? GAS_M3_TO_KWH : 1.0);
     }
-    out->caseYear.gasFactor = factor;
-    sql                     = sqlite3_mprintf(kGasBuild, factor);
+    out->gasFactor = factor;
+
+    if (!build_gas_months(db)) {
+        return false;
+    }
+    sql            = sqlite3_mprintf(kGasBuild, factor);
 
     if (sqlite3_exec(db, sql, NULL, NULL, &error) != SQLITE_OK) {
         report("Analysis failed at the gas: %s", (error != NULL) ? error : "?");
@@ -427,41 +607,12 @@ static bool build_case(sqlite3 * db, tAnalysis * out) {
         c->houseTariffPence = column(statement, k++);
         c->exportGrams      = column(statement, k++);
         c->carGridGrams     = column(statement, k++);
+        c->gasFromMonthly   = sqlite3_column_int(statement, k++) != 0;
         out->caseCount++;
     }
     sqlite3_finalize(statement);
 
-    if (sqlite3_prepare_v2(db, kCaseYear, -1, &statement, NULL) != SQLITE_OK) {
-        report("Analysis failed: %s", sqlite3_errmsg(db));
-        return false;
-    }
-
-    if (sqlite3_step(statement) == SQLITE_ROW) {
-        tCaseYear *  y    = &out->caseYear;
-        const char * from = (const char *)sqlite3_column_text(statement, 0);
-        const char * to   = (const char *)sqlite3_column_text(statement, 1);
-
-        snprintf(y->from, sizeof(y->from), "%s", (from != NULL) ? from : "");
-        snprintf(y->to, sizeof(y->to), "%s", (to != NULL) ? to : "");
-        y->days     = sqlite3_column_int(statement, 2);
-        y->baseElec = column(statement, 3);
-        y->baseGas  = column(statement, 4);
-        y->elec     = column(statement, 5);
-        y->gas      = column(statement, 6);
-    }
-    sqlite3_finalize(statement);
-    return true;
-}
-
-static int days_in(const char * month) {
-    static const int kDays[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
-    int              y       = atoi(month);
-    int              m       = atoi(month + 5);
-
-    if (m < 1 || m > 12) {
-        return 30;
-    }
-    return (m == 2 && ((y % 4 == 0 && y % 100 != 0) || y % 400 == 0)) ? 29 : kDays[m - 1];
+    return build_years(db, out);
 }
 
 // notes §13: the meters' monthly readings join the months, adding any month the half hours do not reach
@@ -486,7 +637,7 @@ static void merge_registers(tAnalysis * out) {
 
     for (int i = 0; i < out->count; i++) {
         for (int c = 0; c < out->caseCount; c++) {
-            if (strcmp(out->caseMonths[c].month, out->months[i].month) == 0) {
+            if (strcmp(out->caseMonths[c].month, out->months[i].month) == 0 && !out->caseMonths[c].gasFromMonthly) {
                 out->months[i].gasSlots = out->caseMonths[c].gasSlots;
                 out->months[i].gasKwh   = out->caseMonths[c].gasKwh;
                 break;
@@ -537,6 +688,7 @@ bool analysis_build(tAnalysis * out) {
     sqlite3_stmt * statement;
 
     memset(out, 0, sizeof(*out));
+    sTables = false;
 
     if (db == NULL || !exec_all(db)) {
         return false;
@@ -573,6 +725,7 @@ bool analysis_build(tAnalysis * out) {
         m->homeDays        = sqlite3_column_int(statement, 16);
         m->carSolarKwh     = sqlite3_column_double(statement, 17);
         m->carMeasuredDays = sqlite3_column_int(statement, 18);
+        m->meterSlots      = sqlite3_column_int(statement, 19);
         out->count++;
     }
     sqlite3_finalize(statement);
@@ -620,41 +773,44 @@ bool analysis_build(tAnalysis * out) {
     }
     merge_registers(out);
     add_petrol(out);
+    sTables = true;
     return true;
 }
 
-// notes §6
-bool analysis_year(const tAnalysis * analysis, const char * currentMonth, tAnalysisYear * year) {
-    int last = analysis->count - 1;
-    int first;
+// notes §6, §17
+bool analysis_year(const tAnalysis * analysis, int which, tAnalysisYear * year) {
+    tCasePeriod period;
+    double      share = 1.0;   // a year's part of the period
+    double      scale = 0.0;
+    int         i     = 0;
 
     memset(year, 0, sizeof(*year));
 
-    while (last >= 0 && strcmp(analysis->months[last].month, currentMonth) >= 0) {
-        last--;
-    }
-
-    if (last < 0) {
+    if (!analysis_period(analysis, which, &period)) {
         return false;
     }
-    first = (last >= 11) ? last - 11 : 0;
-    snprintf(year->from, sizeof(year->from), "%s", analysis->months[first].month);
-    snprintf(year->to, sizeof(year->to), "%s", analysis->months[last].month);
+    share       = 1.0 / period.years;
+    year->years = period.years;
+    snprintf(year->from, sizeof(year->from), "%s", period.sum.from);
+    snprintf(year->to, sizeof(year->to), "%s", period.sum.to);
 
-    for (int i = first; i <= last; i++) {
+    for (i = 0; i < analysis->count; i++) {
         const tAnalysisMonth * m = &analysis->months[i];
-        double                 scale;
 
-        year->energyPence    += m->energyPence;
-        year->carKwh         += m->carKwh;   // notes §5: as held, not scaled
-        year->carPence       += m->carPence;
+        if (!analysis_in_period(&period, m->month)) {
+            continue;
+        }
+        year->energyPence    += m->energyPence * share;
+        year->carKwh         += m->carKwh * share;   // notes §5: as held, not scaled
+        year->carPence       += m->carPence * share;
         year->carDays        += m->homeDays;
-        year->standingPence  += m->standingPence;
+        year->standingPence  += m->standingPence * share;
+        year->gridEstimated  += (m->meteredSlots > 0 && m->meterSlots == 0) ? 1 : 0;
 
         if (m->modelSlots < 48) {
             continue;
         }
-        scale                 = (m->daysInMonth * 48.0) / m->modelSlots;
+        scale                 = (m->daysInMonth * 48.0) / m->modelSlots * share;
         year->monthsModelled++;
         year->modelDays      += m->modelSlots / 48;
         year->paidPence      += m->paidPence * scale;
@@ -698,13 +854,12 @@ static bool write_query(sqlite3 * db, const char * path, const char * header, co
     return true;
 }
 
-// notes §7
-bool analysis_export_csv(const char * folder, char * written, int writtenSize) {
+// notes §7, §19: from the last analysis, made now only if there is none
+bool analysis_export_csv(tAnalysis * analysis, const char * folder, char * written, int writtenSize) {
     sqlite3 * db = archive_db();
     char      path[1200];
-    tAnalysis scratch;
 
-    if (!analysis_build(&scratch)) {   // makes the temporary tables
+    if (!sTables && !analysis_build(analysis)) {
         return false;
     }
     snprintf(path, sizeof(path), "%s/half-hours.csv", folder);
@@ -738,8 +893,8 @@ bool analysis_export_csv(const char * folder, char * written, int writtenSize) {
                 "readings export days,readings gas days,billed import kWh,billed export kWh,billed gas kWh,"
                 "billed import days,billed export days,billed gas days\n");
 
-        for (int i = 0; i < scratch.count; i++) {
-            const tAnalysisMonth * m = &scratch.months[i];
+        for (int i = 0; i < analysis->count; i++) {
+            const tAnalysisMonth * m = &analysis->months[i];
 
             fprintf(file, "%s,%d,%d,%d,%.1f,%.1f,%.2f,%.2f,%.1f,%.1f,%.1f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%d,%.1f,%.1f,%.3f,"
                     "%d,%.1f,%.1f,%.1f,%.1f,%d,%d,%d,%.1f,%.1f,%.1f,%d,%d,%d\n", m->month,

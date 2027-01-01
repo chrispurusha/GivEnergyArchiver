@@ -32,6 +32,7 @@
 
 #define PREF_PAGE_SIZE              "pageSize"
 #define PREF_HIDE_IDS               "hideIdentifiers"
+#define PREF_TOOLTIPS               "tooltips"
 #define DEFAULT_PAGE_SIZE           1500
 
 // ~/Library/Application Support/GivEnergyArchiver/<name>, creating the folder (mode 700) if need be.

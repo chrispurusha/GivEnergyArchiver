@@ -46,6 +46,8 @@
 #include "synthlibWindow.h"
 #include "synthlibPersistence.h"
 #include "synthlibPopups.h"
+#include "controlHelp.h"
+#include "tooltip.h"
 #include "alertDialog.h"
 #include "animation.h"
 #include "contextMenu.h"
@@ -55,6 +57,7 @@
 #include "utilsGraphics.h"
 #include "appMenuBar.h"
 #include "geDefs.h"
+#include "geHelp.h"
 #include "graphics.h"
 #include "misc.h"
 #include "octoFetch.h"
@@ -140,6 +143,8 @@ static double        sShotNoteUntil;
 static bool          sMouseHeld;     // notes §25: a button is drawn pressed while held on it, acts on release
 static tCoord        sPressAt;
 static tCoord        sCursor;
+static bool          sAway;          // the pointer is outside the window
+static bool          sKeyRepeats;
 static tAnimation    sReveal;        // notes §27: OVER TIME drawing itself in
 
 #define MAX_LABELLED    64             // notes §26: the backdoor's BUTTON finds a button by its label
@@ -291,6 +296,43 @@ static void select_tab(tTab tab) {
 }
 
 // notes §25: drawn pressed while the mouse went down on it and is still on it
+// notes §37: geHelp.h's words for something drawn, under its name
+static void help_tip(tRectangle r, const char * section, const char * name) {
+    char         words[400] = "";
+    char         plain[48]  = "";
+    char *       pound      = NULL;
+    const char * help       = NULL;
+
+    if (!tooltip_wanted(r)) {
+        return;
+    }
+    snprintf(plain, sizeof(plain), "%s", name);
+    pound = strstr(plain, " " POUND);
+
+    if (pound != NULL) {   // "Paid £"
+        *pound = '\0';
+    }
+    help  = synthlib_help_find(kGeHelp, sizeof(kGeHelp) / sizeof(kGeHelp[0]), NULL, section, plain);
+
+    if (help != NULL) {
+        snprintf(words, sizeof(words), "%s\n%s", plain, help);
+        tooltip_at(r, words);
+    }
+}
+
+// a column's heading, by its right edge
+static void head_tip(const char * section, const char * title, double right, double y) {
+    double w = get_text_width(title, 11.0, eNoCache);
+
+    help_tip((tRectangle){{right - w - 4.0, y - 4.0}, {w + 8.0, 19.0}}, section, title);
+}
+
+void app_toggle_tooltips(void) {
+    tooltip_turn(!tooltip_on());
+    prefs_set_int(PREF_TOOLTIPS, tooltip_on() ? 1 : 0);
+    synthlib_request_redraw();
+}
+
 static tRectangle face(tRectangle r, tRgb colour, const char * label) {
     tRectangle drawn;
 
@@ -302,6 +344,10 @@ static tRectangle face(tRectangle r, tRgb colour, const char * label) {
     if ((label != NULL) && (sLabelledCount < MAX_LABELLED)) {
         snprintf(sLabelled[sLabelledCount].label, sizeof(sLabelled[0].label), "%s", label);
         sLabelled[sLabelledCount++].rect = r;
+    }
+
+    if (label != NULL) {
+        help_tip(r, "BUTTON", label);
     }
     return drawn;
 }
@@ -652,6 +698,9 @@ static void draw_givenergy(void) {
 
     section_title(GE_Y, "GivEnergy");
     gGivEnergyButton = button(SECTION_X, GE_Y, 110.0, "Set Up...", (tRgb)RGB_GREY_5);
+    help_tip((tRectangle){{MARGIN_X, GE_Y + 30.0}, {700.0, 20.0}}, "DATA", "GivEnergy");
+    help_tip((tRectangle){{STATUS_X, GE_Y}, {500.0, BUTTON_H}}, "DATA", "GivEnergy");
+    help_tip(gGivEnergyButton, "SETUP", "GivEnergy");
 
     if (gView.geResumeAt > 0) {   // notes §5
         char      when[32];
@@ -685,6 +734,8 @@ static void draw_octopus(void) {
 
     section_title(OCTO_Y, "Octopus");
     gOctopusButton = button(SECTION_X, OCTO_Y, 110.0, "Set Up...", (tRgb)RGB_GREY_5);
+    help_tip((tRectangle){{MARGIN_X, OCTO_Y + 30.0}, {700.0, 20.0}}, "DATA", "Octopus");
+    help_tip(gOctopusButton, "SETUP", "Octopus");
 
     if (gView.octoAccount[0] == '\0') {
         text(STATUS_X, OCTO_Y + 7.0, TEXT_H, kDim, "Not set up");
@@ -714,6 +765,8 @@ static void draw_myenergi(void) {
 
     section_title(ME_Y, "MyEnergi");
     gMyEnergiButton = button(SECTION_X, ME_Y, 110.0, "Set Up...", (tRgb)RGB_GREY_5);
+    help_tip((tRectangle){{MARGIN_X, ME_Y + 30.0}, {700.0, 20.0}}, "DATA", "MyEnergi");
+    help_tip(gMyEnergiButton, "SETUP", "MyEnergi");
 
     if (gView.meHub[0] == '\0') {
         text(STATUS_X, ME_Y + 7.0, TEXT_H, kDim, "Not set up");
@@ -786,6 +839,7 @@ static void draw_coverage(double width) {
 
     snprintf(title, sizeof(title), "Held by day, %s to yesterday", gView.coverageFrom);
     text(MARGIN_X, BAR_Y - 22.0, TEXT_H, kDim, (gView.coverageFrom[0] != '\0') ? title : "Held by day");
+    help_tip((tRectangle){{MARGIN_X, BAR_Y - 24.0}, {width - 2.0 * MARGIN_X, BAR_H + 42.0}}, "DATA", "Held by day");
 
     for (int s = 0; s < eSourceCount; s++) {
         double y = BAR_Y + s * (ROW_H + ROW_GAP);
@@ -861,6 +915,7 @@ static void draw_log(double width, double height) {
     int    first = (gView.logCount > shown) ? gView.logCount - shown : 0;
 
     text(MARGIN_X, top - 20.0, TEXT_H, kDim, "Log");
+    help_tip((tRectangle){{MARGIN_X, top - 22.0}, {60.0, 20.0}}, "DATA", "Log");
     set_rgb_colour((tRgb){0.12, 0.12, 0.13});
     render_rectangle(mainArea, (tRectangle){{MARGIN_X, top}, {width - 2.0 * MARGIN_X, h}});
 
@@ -1093,6 +1148,7 @@ static double savings_table(double y) {
     for (c = 0; c < kCols; c++) {
         w = get_text_width(kColumns[c].title, 11.0, eNoCache);
         text((c == 0) ? MARGIN_X : MARGIN_X + kColumns[c].x - w, y, 11.0, kDim, kColumns[c].title);
+        head_tip("COLUMN", kColumns[c].title, MARGIN_X + kColumns[c].x, y);
     }
 
     y += 18.0;
@@ -2131,6 +2187,7 @@ static void draw_months(double width, double height) {
         double w = get_text_width(kColumns[c].title, 11.0, eNoCache);
 
         text((c == 0) ? MARGIN_X : MARGIN_X + kColumns[c].x - w, y, 11.0, kDim, kColumns[c].title);
+        head_tip("COLUMN", kColumns[c].title, MARGIN_X + kColumns[c].x, y);
     }
 
     y            += rowH + 4.0;
@@ -2363,6 +2420,7 @@ static double percent(double part, double whole) {
 // notes §32: a line of the summary, what it is about at its left
 static void summary_line(double * y, const char * label, double h, tRgb colour, const char * s) {
     text(MARGIN_X, *y + (h - 11.0) / 2.0, 11.0, kDim, label);
+    help_tip((tRectangle){{MARGIN_X, *y - 2.0}, {900.0, LINE_H}}, "SUMMARY", label);
     text(MARGIN_X + 68.0, *y, h, colour, s);
     *y += LINE_H;
 }
@@ -2580,6 +2638,7 @@ static void draw_scenarios(double width, double height) {
         double w = get_text_width(kColumns[c].title, 11.0, eNoCache);
 
         text((c == 0) ? MARGIN_X : MARGIN_X + kColumns[c].x - w, y, 11.0, kDim, kColumns[c].title);
+        head_tip("COLUMN", kColumns[c].title, MARGIN_X + kColumns[c].x, y);
     }
 
     y += 18.0;
@@ -2594,6 +2653,7 @@ static void draw_scenarios(double width, double height) {
         }
         memset(cells, 0, sizeof(cells));
         snprintf(cells[0], 48, "%s", s->name);
+        help_tip((tRectangle){{MARGIN_X, y - 2.0}, {155.0, 16.0}}, "SCENARIO", s->name);
 
         if (s->available) {
             snprintf(cells[1], 48, "%.0f", s->homePence / 100.0);
@@ -2872,6 +2932,7 @@ static void draw_car(double width, double height) {
                 double w = get_text_width(kColumns[c].title, 11.0, eNoCache);
 
                 text((c == 0) ? x0 : x0 + kColumns[c].x - w, top, 11.0, kDim, kColumns[c].title);
+                head_tip("CAR", kColumns[c].title, (c == 0) ? x0 + w : x0 + kColumns[c].x, top);
             }
         }
 
@@ -2922,6 +2983,7 @@ static void render_frame(void) {
     worker_snapshot(&gView);
     sLabelledCount = 0;
     sTip.shown     = false;
+    tooltip_begin(!sAway && !gContextMenu.active && !alert_dialog_active(), sCursor, glfwGetTime());
     render_backend_clear((tRgb)RGB_BACKGROUND_GREY);
     draw_header();
     draw_tabs(width);
@@ -2948,6 +3010,11 @@ static void render_frame(void) {
     if (!gContextMenu.active) {
         draw_tip(width, height);
     }
+
+    if (sTip.shown) {   // a chart's own figures, and not both
+        tooltip_cover();
+    }
+    tooltip_draw(width, height, 0.0);
     render_menu_bar(gAppMenuBar, app_menu_bar_rect());
     synthlib_popups_render();
     render_present();
@@ -3037,6 +3104,8 @@ static void on_mouse_button(tCoord coord, tMouseButton button, int mods) {
     set_modifier_state_from_glfw(mods);
 
     if (button == mouseButtonLeftDown) {
+        tooltip_pressed(true);
+
         if (synthlib_popups_dispatch_click(coord, button)) {
             synthlib_request_redraw();
             return;
@@ -3052,6 +3121,7 @@ static void on_mouse_button(tCoord coord, tMouseButton button, int mods) {
         bool held = sMouseHeld;
 
         sMouseHeld = false;
+        tooltip_pressed(false);
 
         if ((gContextMenu.active || alert_dialog_active()) && synthlib_popups_dispatch_click(coord, button)) {
             synthlib_request_redraw();
@@ -3117,7 +3187,8 @@ static void on_mouse_button(tCoord coord, tMouseButton button, int mods) {
 static void on_cursor(tCoord coord) {
     sCursor = coord;
 
-    if (sMouseHeld || (gTab != eTabData && gTab != eTabMonths)) {   // notes §25: the pressed look follows the mouse; §30: so do the figures
+    // notes §25: the pressed look follows the mouse; §30: so do the figures; §37: and the tooltips
+    if (sMouseHeld || tooltip_on() || (gTab != eTabData && gTab != eTabMonths)) {
         synthlib_request_redraw();
     }
 
@@ -3132,6 +3203,7 @@ static void on_cursor(tCoord coord) {
 static void on_key(int key, int scancode, int action, int mods) {
     (void)scancode;
     set_modifier_state_from_glfw(mods);
+    sKeyRepeats = (action == GLFW_REPEAT);
 
     if (synthlib_popups_dispatch_key(key, mods, action)) {
         synthlib_request_redraw();
@@ -3141,6 +3213,23 @@ static void on_key(int key, int scancode, int action, int mods) {
     if ((action == GLFW_PRESS) && (key == GLFW_KEY_Q) && (mods & GLFW_MOD_SUPER)) {
         synthlib_request_quit();
     }
+}
+
+static void on_character(unsigned int codepoint) {   // notes §37
+    if (synthlib_popups_dispatch_char(codepoint)) {
+        synthlib_request_redraw();
+        return;
+    }
+
+    if (!sKeyRepeats && !cmd_modifier_held() && !ctrl_modifier_held() && !synthlib_popups_modal_active() && tooltip_key(codepoint)) {
+        prefs_set_int(PREF_TOOLTIPS, tooltip_on() ? 1 : 0);
+        synthlib_request_redraw();
+    }
+}
+
+static void on_enter(bool entered) {
+    sAway = !entered;
+    synthlib_request_redraw();
 }
 
 static void on_scroll(double dx, double dy) {
@@ -3189,6 +3278,7 @@ void init_graphics(void) {
 
     support_path(gArchivePath, sizeof(gArchivePath), GE_ARCHIVE_FILE);
     sHideIds = (prefs_get_int(PREF_HIDE_IDS, 0) != 0);
+    tooltip_turn(prefs_get_int(PREF_TOOLTIPS, 1) != 0);
     load_case_settings();
     snprintf(title, sizeof(title), "%s - Build %s %s", WINDOW_TITLE, __DATE__, __TIME__);
     synthlib_popups_set_menu_bar(gAppMenuBar, app_menu_bar_rect);
@@ -3210,15 +3300,16 @@ void init_graphics(void) {
             .mouseButton   = on_mouse_button,
             .cursorPos     = on_cursor,
             .key           = on_key,
+            .character     = on_character,
             .scroll        = on_scroll,
             .windowFocus   = on_focus,
+            .cursorEnter   = on_enter,
             .windowRefresh = on_refresh,
         },
     }, NULL);
 
     glfwSetWindowSize((GLFWwindow *)synthlib_window(), TARGET_FRAME_BUFF_WIDTH / 2, TARGET_FRAME_BUFF_HEIGHT / 2);
     synthlib_load_window_and_dial_mode(TARGET_FRAME_BUFF_WIDTH, TARGET_FRAME_BUFF_HEIGHT); // notes §18
-    set_dial_style(eDialStyleShaded);                                                      // notes §25: raised buttons, pushed in while held
 
     const char * tab = getenv("GE_TAB");                                                   // notes §1: a test aid
 
@@ -3365,6 +3456,7 @@ static void backdoor_command(char * line) {
         }
 
         if (strcasecmp(cmd, "MOVE") == 0) {
+            on_enter(true);   // the real pointer may be elsewhere
             on_cursor((tCoord){x, y});
         } else {
             backdoor_mouse((tCoord){x, y}, (strcasecmp(cmd, "CLICK") == 0) ? "click" : (strcasecmp(cmd, "DOWN") == 0) ? "down" : "up");
@@ -3453,7 +3545,14 @@ void do_graphics_loop(void) {
             sShotNoteUntil = 0.0;   // notes §24: the note goes after a few seconds
             synthlib_request_redraw();
         }
-        glfwWaitEventsTimeout((backdoor_dir() != NULL) ? 0.1 : 0.5);
+        double due   = tooltip_due();   // notes §37: one is on its way, so wake for it
+        double slept = glfwGetTime();
+
+        glfwWaitEventsTimeout((due >= 0.0) ? fmin(fmax(due, 0.01), 0.1) : (backdoor_dir() != NULL) ? 0.1 : 0.5);
+
+        if ((due >= 0.0) && ((glfwGetTime() - slept) > 0.005)) {
+            synthlib_request_redraw();
+        }
         backdoor_poll();
 
         if (getenv("GE_SCREENSHOT") != NULL) {

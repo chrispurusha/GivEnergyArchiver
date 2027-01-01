@@ -189,7 +189,7 @@ so it is never in it.
 
 ## 25. Buttons act on release and show when held (2026-12-13)
 
-Shaded Look is on (`set_dial_style`), as in G2Alike: raised buttons that are drawn pushed in while the mouse is held
+SynthLib's raised buttons that are drawn pushed in while the mouse is held
 on them. A button acts when the mouse is released on it, having been pressed on it; sliding off before releasing
 cancels, as on the Mac. `face()` draws every button and tab this way; `hit()` is the release test.
 
@@ -283,3 +283,10 @@ the same figure on both. SCENARIOS' payback is against the plain tariff, so its 
 
 The CO2 saved so far, its three parts one on another, and each month's below (`scenarios.c` notes §12). A part that
 cost CO2 in a month goes under the line.
+
+## 37. Tooltips (2027-01-01)
+
+SynthLib's `tooltip.h`, with the words in `geHelp.h`, found by section and label: buttons and tabs as `face()` draws them, the
+tables' headings, SCENARIOS' rows and summary, and DATA's sections. Where a chart's hover box (§30) shows there is no tooltip.
+The window sleeps between events, so the loop wakes when `tooltip_due()` says one is on its way. View > Tooltips or the `?` key turns
+them off; kept in the prefs as `tooltips`.

@@ -74,14 +74,5 @@ if [[ $INSTALL -eq 1 ]]; then
         mv "$app" "$INSTALL_DIR/"        # no second copy for the launcher to show
         xattr -dr com.apple.quarantine "$INSTALL_DIR/$APP_NAME.app" 2>/dev/null || true
         print "Installed: $INSTALL_DIR/$APP_NAME.app"
-
-        # One copy only: the launcher lists the build's as well. Kept if the installed one is not the same.
-        if diff -rq "$app" "$INSTALL_DIR/$APP_NAME.app" > /dev/null; then
-            /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -u "$app" 2>/dev/null || true
-            rm -rf "$app"
-            print "Removed the build's copy"
-        else
-            print -u2 "warning: the installed copy differs from the build's, so the build's was kept: $app"
-        fi
     fi
 fi

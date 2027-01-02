@@ -9,7 +9,6 @@ One line per item. Plan and reasoning are in `design.md`.
 - MONTHS GE/meter: watch it as GivEnergy's history fills in; an orange month means a day to look at
 - SCENARIOS: check each year's "Now" row against that year's bills, now that four years are held
 
-- Install the current build (hide identifiers, MyEnergi history floor); the installed one predates them
 - MyEnergi: check the walk now stops at 2023-08-23 after three refused runs, and says so
 - Check View > Hide Identifiers masks every serial and account number, the log included
 - Check `data-points` accepts `pageSize` 1500 (one request a day); falls back to 300 if not
@@ -20,7 +19,6 @@ One line per item. Plan and reasoning are in `design.md`.
 - Check the zappi's grid/solar split against the CAR tab's estimate for the same nights
 - Check Export Archive / Import Archive between two Macs; Export CSV opens cleanly in Numbers/Excel
 - Check the token dialog and the Keychain prompt on a real first run; check Stop mid-fetch
-- An app icon
 - Handle more than one inverter on the account (a `--serial` choice)
 
 ## Next
